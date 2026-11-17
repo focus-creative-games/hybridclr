@@ -26,6 +26,8 @@
 
 #include "../metadata/MethodBodyCache.h"
 
+#include "metadata/ArrayMetadata.h"
+
 namespace hybridclr
 {
 namespace transform
@@ -39,7 +41,16 @@ InterpMethodInfo* HiTransform::Transform(const MethodInfo* methodInfo)
     IL2CPP_ASSERT(image);
 
     metadata::MethodBodyCache::EnableShrinkMethodBodyCache(false);
-    metadata::MethodBody* methodBody = metadata::MethodBodyCache::GetMethodBody(image, methodInfo->token);
+    uint32_t token = methodInfo->token;
+    if (token == 0 && methodInfo->klass->byval_arg.type == IL2CPP_TYPE_SZARRAY)
+    {
+        const MethodInfo* genericArrayMethod = il2cpp::metadata::ArrayMetadata::GetGenericArrayMethod(methodInfo->name);
+        if (genericArrayMethod != nullptr)
+        {
+            token = genericArrayMethod->token;
+        }
+    }
+    metadata::MethodBody* methodBody = token != 0 ? metadata::MethodBodyCache::GetMethodBody(image, token) : nullptr;
     if (methodBody == nullptr || methodBody->ilcodes == nullptr)
     {
         TEMP_FORMAT(errMsg, "Method body is null. %s.%s::%s", methodInfo->klass->namespaze, methodInfo->klass->name, methodInfo->name);
