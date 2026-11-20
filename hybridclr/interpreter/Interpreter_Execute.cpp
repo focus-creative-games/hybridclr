@@ -838,7 +838,7 @@ inline void CopyObjectData2StackDataByType(void* dst, void* src, Il2CppClass* kl
     }
 }
 
-inline void HiUnboxAny2StackObject(Il2CppObject* obj, Il2CppClass* klass, void* data)
+void HiUnboxAny2StackObject(Il2CppObject* obj, Il2CppClass* klass, void* data)
 {
     if (il2cpp::vm::Class::IsNullable(klass))
     {
@@ -1438,7 +1438,7 @@ inline void InvokeSingleDelegate(uint16_t invokeParamCount, const MethodInfo* me
     {
         RaiseAOTGenericMethodNotInstantiatedException(method);
     }
-    if (!InterpreterModule::HasImplementCallNative2Managed(method))
+    if (!InterpreterModule::HasImplementCallNative2Managed(method) || (method->isInterpterImpl && !method->isInterpterImplAndILBody))
     {
         instanceM2NMethod = staticM2NMethod = InterpreterModule::Managed2NativeCallByReflectionInvoke;
     }
@@ -1487,45 +1487,7 @@ inline void InvokeSingleDelegate(uint16_t invokeParamCount, const MethodInfo* me
 
 inline Il2CppObject* InvokeDelegateBeginInvoke(const MethodInfo* method, uint16_t* argIdxs, StackObject* localVarBase)
 {
-    int32_t paramCount = method->parameters_count;
-    RuntimeDelegate* del = (RuntimeDelegate*)localVarBase[argIdxs[0]].obj;
-    CHECK_NOT_NULL_THROW(del);
-    RuntimeDelegate* callBack = (RuntimeDelegate*)localVarBase[argIdxs[paramCount - 1]].obj;
-    RuntimeObject* ctx = (RuntimeObject*)localVarBase[argIdxs[paramCount]].obj;
-    IL2CPP_ASSERT(paramCount > 0);
-    void** newArgs = (void**)alloca(sizeof(void*) * paramCount);
-    newArgs[paramCount - 1] = {};
-    for (int i = 0; i < paramCount - 2; i++)
-    {
-        const Il2CppType* argType = GET_METHOD_PARAMETER_TYPE(method->parameters[i]);
-        StackObject* argSrc = localVarBase + argIdxs[i + 1];
-        void** argDst = newArgs + i;
-        if (argType->byref)
-        {
-            argSrc = (StackObject*)argSrc->ptr;
-        }
-        if (hybridclr::metadata::IsValueType(argType))
-        {
-            *argDst = il2cpp::vm::Object::Box(il2cpp::vm::Class::FromIl2CppType(argType), argSrc);
-        }
-        else
-        {
-            *argDst = argSrc->ptr;
-        }
-    }
-    return (RuntimeObject*)il2cpp_codegen_delegate_begin_invoke((RuntimeDelegate*)del, (void**)newArgs, callBack, ctx);
-}
-
-inline void InvokeDelegateEndInvokeVoid(MethodInfo* method, Il2CppAsyncResult* asyncResult)
-{
-    il2cpp_codegen_delegate_end_invoke(asyncResult, 0);
-}
-
-inline void InvokeDelegateEndInvokeRet(MethodInfo* method, Il2CppAsyncResult* asyncResult, void* ret)
-{
-    Il2CppObject* result = il2cpp_codegen_delegate_end_invoke(asyncResult, 0);
-    Il2CppClass* retKlass = il2cpp::vm::Class::FromIl2CppType(method->return_type);
-    HiUnboxAny2StackObject(result, retKlass, ret);
+    return InterpreterModule::InvokeDelegateBeginInvoke(method, argIdxs, localVarBase);
 }
 
 #pragma endregion
@@ -5716,21 +5678,19 @@ LoopStart:
             case HiOpcodeEnum::CallDelegateEndInvoke_void:
             {
                 uint32_t __methodInfo = *(uint32_t*)(ip + 4);
-                uint16_t __asyncResult = *(uint16_t*)(ip + 2);
+                uint32_t __argIdxs = *(uint32_t*)(ip + 8);
                 frame->ip = ip + 2;
-                InvokeDelegateEndInvokeVoid(((MethodInfo*)imi->resolveDatas[__methodInfo]),
-                                            (Il2CppAsyncResult*)(*(Il2CppObject**)(localVarBase + __asyncResult)));
-                ip += 8;
+                InterpreterModule::InvokeDelegateEndInvoke(((MethodInfo*)imi->resolveDatas[__methodInfo]), ((const uint16_t*)&imi->resolveDatas[__argIdxs]), localVarBase, nullptr);
+                ip += 16;
                 continue;
             }
             case HiOpcodeEnum::CallDelegateEndInvoke_ret:
             {
                 uint32_t __methodInfo = *(uint32_t*)(ip + 8);
-                uint16_t __asyncResult = *(uint16_t*)(ip + 2);
-                uint16_t __ret = *(uint16_t*)(ip + 4);
+                uint32_t __argIdxs = *(uint32_t*)(ip + 4);
+                uint16_t __ret = *(uint16_t*)(ip + 2);
                 frame->ip = ip + 2;
-                InvokeDelegateEndInvokeRet(((MethodInfo*)imi->resolveDatas[__methodInfo]),
-                                           (Il2CppAsyncResult*)(*(Il2CppObject**)(localVarBase + __asyncResult)), (void*)(localVarBase + __ret));
+                InterpreterModule::InvokeDelegateEndInvoke(((MethodInfo*)imi->resolveDatas[__methodInfo]), ((const uint16_t*)&imi->resolveDatas[__argIdxs]), localVarBase, (void*)(localVarBase + __ret));
                 ip += 16;
                 continue;
             }

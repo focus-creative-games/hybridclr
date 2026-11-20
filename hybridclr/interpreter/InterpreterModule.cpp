@@ -526,24 +526,154 @@ static void InterpreterDelegateInvoke(Il2CppMethodPointer, const MethodInfo* met
     }
 }
 
+static void InvokeDelegateEndInvokeWithArgs(const MethodInfo* method, void** args, void* ret);
+
+static void InterpreterDelegateBeginInvoke(Il2CppMethodPointer, const MethodInfo* method, void* __this, void** __args, void* __ret)
+{
+    RuntimeDelegate* del = (RuntimeDelegate*)__this;
+    if (!del)
+    {
+        il2cpp::vm::Exception::RaiseNullReferenceException();
+    }
+    int32_t realParamCount = (int32_t)method->parameters_count - 2;
+    RuntimeDelegate* callBack = (RuntimeDelegate*)__args[realParamCount];
+    RuntimeObject* ctx = (RuntimeObject*)__args[realParamCount + 1];
+    void** newArgs = (void**)alloca(sizeof(void*) * realParamCount);
+    for (int i = 0; i < realParamCount; i++)
+    {
+        const Il2CppType* argType = GET_METHOD_PARAMETER_TYPE(method->parameters[i]);
+        void* argSrc = __args[i];
+        void** argDst = newArgs + i;
+        if (hybridclr::metadata::IsValueType(argType))
+        {
+            *argDst = il2cpp::vm::Object::Box(il2cpp::vm::Class::FromIl2CppType(argType), argSrc);
+        }
+        else
+        {
+            *argDst = argType->byref ? *static_cast<Il2CppObject**>(argSrc) : argSrc;
+        }
+    }
+    Il2CppAsyncResult* retObj = il2cpp_codegen_delegate_begin_invoke((RuntimeDelegate*)del, newArgs, callBack, ctx);
+    if (__ret)
+    {
+        *(Il2CppAsyncResult**)__ret = retObj;
+    }
+}
+
+static void InterpreterDelegateEndInvoke(Il2CppMethodPointer, const MethodInfo* method, void* __this, void** __args, void* __ret)
+{
+    InvokeDelegateEndInvokeWithArgs(method, __args, __ret);
+}
+
+Il2CppObject* InterpreterModule::InvokeDelegateBeginInvoke(const MethodInfo* method, uint16_t* argIdxs, StackObject* localVarBase)
+{
+    int32_t paramCount = method->parameters_count;
+    RuntimeDelegate* del = (RuntimeDelegate*)localVarBase[argIdxs[0]].obj;
+    if (!del)
+    {
+        il2cpp::vm::Exception::RaiseNullReferenceException();
+    }
+    RuntimeDelegate* callBack = (RuntimeDelegate*)localVarBase[argIdxs[paramCount - 1]].obj;
+    RuntimeObject* ctx = (RuntimeObject*)localVarBase[argIdxs[paramCount]].obj;
+    IL2CPP_ASSERT(paramCount > 0);
+    void** newArgs = (void**)alloca(sizeof(void*) * (paramCount - 2));
+    for (int i = 0; i < paramCount - 2; i++)
+    {
+        const Il2CppType* argType = GET_METHOD_PARAMETER_TYPE(method->parameters[i]);
+        StackObject* argSrc = localVarBase + argIdxs[i + 1];
+        void** argDst = newArgs + i;
+        if (argType->byref)
+        {
+            argSrc = (StackObject*)argSrc->ptr;
+        }
+        if (hybridclr::metadata::IsValueType(argType))
+        {
+            *argDst = il2cpp::vm::Object::Box(il2cpp::vm::Class::FromIl2CppType(argType), argSrc);
+        }
+        else
+        {
+            *argDst = argSrc->ptr;
+        }
+    }
+    return (RuntimeObject*)il2cpp_codegen_delegate_begin_invoke((RuntimeDelegate*)del, (void**)newArgs, callBack, ctx);
+}
+
+void HiUnboxAny2StackObject(Il2CppObject* obj, Il2CppClass* klass, void* data);
+
+void InterpreterModule::InvokeDelegateEndInvoke(const MethodInfo* method, const uint16_t* argIdxs, StackObject* localVarBase, void* ret)
+{
+    void** args = (void**)alloca(sizeof(void*) * method->parameters_count);
+    for (int i = 0; i < method->parameters_count; ++i)
+    {
+        // all arguments in EndInvoke are passed by reference, so we need to dereference the pointer to get the actual value.
+        args[i] = localVarBase[argIdxs[i + 1]].ptr;
+    }
+    InvokeDelegateEndInvokeWithArgs(method, args, ret);
+}
+
+static void InvokeDelegateEndInvokeWithArgs(const MethodInfo* method, void** args, void* ret)
+{
+    // EndInvoke has one address per ref/out parameter, followed by the AsyncResult.
+    IL2CPP_ASSERT(method->parameters_count > 0);
+    const int outArgCount = method->parameters_count - 1;
+    Il2CppAsyncResult* asyncResult = (Il2CppAsyncResult*)args[outArgCount];
+    Il2CppObject* result = il2cpp_codegen_delegate_end_invoke(asyncResult, outArgCount ? args : nullptr);
+    if (ret != nullptr)
+    {
+        if (metadata::IsValueType(method->return_type))
+        {
+            Il2CppClass* retKlass = il2cpp::vm::Class::FromIl2CppType(method->return_type);
+            HiUnboxAny2StackObject(result, retKlass, ret);
+        }
+        else
+        {
+            *(Il2CppObject**)ret = result;
+        }
+    }
+}
+
+static InvokerMethod GetInterpInvokerMethod(const Il2CppClass* klass, const char* methodName)
+{
+    if (!klass || !metadata::IsChildTypeOfMulticastDelegate(klass))
+    {
+        return InterpreterInvoke;
+    }
+    else
+    {
+        if (std::strcmp(methodName, "Invoke") == 0)
+        {
+            return InterpreterDelegateInvoke;
+        }
+        else if (std::strcmp(methodName, "BeginInvoke") == 0)
+        {
+            return InterpreterDelegateBeginInvoke;
+        }
+        else if (std::strcmp(methodName, "EndInvoke") == 0)
+        {
+            return InterpreterDelegateEndInvoke;
+        }
+        return InterpreterInvoke;
+    }
+}
+
 InvokerMethod InterpreterModule::GetMethodInvoker(const Il2CppMetadataMethodDefinitionHandle methodHandle)
 {
     const Il2CppMethodDefinition methodDef = il2cpp::vm::GlobalMetadata::GetMethodDefinitionFromHandle(methodHandle);
     Il2CppClass* klass = il2cpp::vm::GlobalMetadata::GetTypeInfoFromTypeDefinitionIndex(methodDef.declaringType);
     const char* methodName = il2cpp::vm::GlobalMetadata::GetStringFromIndex(methodDef.nameIndex);
-    // special for Delegate::DynamicInvoke
-    return !klass || !metadata::IsChildTypeOfMulticastDelegate(klass) || strcmp(methodName, "Invoke") ? InterpreterInvoke : InterpreterDelegateInvoke;
+    return GetInterpInvokerMethod(klass, methodName);
 }
 
 InvokerMethod InterpreterModule::GetMethodInvoker(const MethodInfo* method)
 {
     Il2CppClass* klass = method->klass;
-    return !klass || !metadata::IsChildTypeOfMulticastDelegate(klass) || strcmp(method->name, "Invoke") ? InterpreterInvoke : InterpreterDelegateInvoke;
+    return GetInterpInvokerMethod(klass, method->name);
 }
 
 bool InterpreterModule::IsImplementsByInterpreter(const MethodInfo* method)
 {
-    return method->invoker_method == InterpreterDelegateInvoke || method->invoker_method == InterpreterInvoke;
+    InvokerMethod invoker = method->invoker_method;
+    return invoker == InterpreterInvoke || invoker == InterpreterDelegateInvoke || invoker == InterpreterDelegateBeginInvoke || invoker == InterpreterDelegateEndInvoke;
 }
 
 InterpMethodInfo* InterpreterModule::GetInterpMethodInfo(const MethodInfo* methodInfo)

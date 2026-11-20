@@ -236,7 +236,17 @@ inline bool IsInterpreterMethod(const Il2CppMetadataMethodDefinitionHandle metho
     return !il2cpp::vm::GlobalMetadata::IsAOTMethodHandle(methodHandle);
 }
 
+inline bool IsImplILBody(const MethodInfo* method)
+{
+    return (method->iflags & METHOD_IMPL_ATTRIBUTE_CODE_TYPE_MASK) == METHOD_IMPL_ATTRIBUTE_IL;
+}
+
 inline bool IsInterpreterImplement(const MethodInfo* method)
+{
+    return method->isInterpterImplAndILBody;
+}
+
+inline bool IsInterpreterImplementMayWithoutILBody(const MethodInfo* method)
 {
     return method->isInterpterImpl;
 }

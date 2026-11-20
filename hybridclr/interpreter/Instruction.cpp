@@ -357,7 +357,7 @@ uint16_t g_instructionSizes[] = {
     24,
     24,
     16,
-    8,
+    16,
     16,
     16,
     16,
