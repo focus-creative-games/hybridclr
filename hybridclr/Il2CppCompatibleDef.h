@@ -184,10 +184,7 @@ inline void COPY_IL2CPPTYPE_VALUE_TYPE_FLAG(Il2CppType& dst, const Il2CppType& s
 namespace hybridclr
 {
 
-inline Il2CppReflectionType* GetReflectionTypeFromName(Il2CppString* name)
-{
-    return il2cpp::icalls::mscorlib::System::RuntimeTypeHandle::internal_from_name(name, nullptr, nullptr, true, false, false);
-}
+Il2CppReflectionType* GetReflectionTypeFromName(Il2CppString* name);
 
 inline void ConstructDelegate(Il2CppDelegate* delegate, Il2CppObject* target, const MethodInfo* method)
 {

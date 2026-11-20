@@ -99,6 +99,8 @@ class Image
                                                   TableType tableType, uint32_t rowIndex);
 
     const Il2CppType* GetIl2CppType(uint32_t assemblyRefIndex, uint32_t typeNamespace, uint32_t typeName, bool raiseExceptionIfNotFound);
+
+    static Il2CppClass* FindNetStandardExportedType(const char* namespaceStr, const char* nameStr);
     // type
     const Il2CppType* ReadType(BlobReader& reader, const Il2CppGenericContainer* klassGenericContainer, const Il2CppGenericContainer* methodGenericContainer);
 
@@ -219,8 +221,6 @@ class Image
         }
         return nullptr;
     }
-
-    Il2CppClass* FindNetStandardExportedType(const char* namespaceStr, const char* nameStr);
 
     RawImageBase* _rawImage;
     PDBImage* _pdbImage;

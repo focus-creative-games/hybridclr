@@ -742,7 +742,7 @@ Il2CppClass* Image::FindNetStandardExportedType(const char* namespaceStr, const 
 {
     for (const char** ptrAssName = s_netstandardRefs; *ptrAssName; ptrAssName++)
     {
-        const Il2CppAssembly* refAss = GetLoadedAssembly(*ptrAssName);
+        const Il2CppAssembly* refAss = il2cpp::vm::Assembly::GetLoadedAssembly(*ptrAssName);
         if (refAss)
         {
             const Il2CppImage* image2 = il2cpp::vm::Assembly::GetImage(refAss);
