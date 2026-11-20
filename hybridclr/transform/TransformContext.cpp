@@ -3272,7 +3272,7 @@ void TransformContext::TransformBodyImpl(int32_t depth, int32_t localVarOffset)
             int32_t callArgEvalStackIdxBase = evalStackTop - resolvedTotalArgNum;
             uint32_t methodDataIndex = GetOrAddResolveDataIndex(shareMethod);
 
-            if (hybridclr::metadata::IsInterpreterImplement(shareMethod))
+            if (hybridclr::metadata::IsInterpreterImplementMayWithoutILBody(shareMethod))
             {
                 uint16_t argBaseOffset = (uint16_t)GetEvalStackOffset(callArgEvalStackIdxBase);
 
@@ -3553,13 +3553,13 @@ void TransformContext::TransformBodyImpl(int32_t depth, int32_t localVarOffset)
                         {
                             CreateAddIR(ir, CallDelegateEndInvoke_void);
                             ir->methodInfo = methodDataIndex;
-                            ir->asyncResult = __argIdxs[1];
+                            ir->argIdxs = argIdxDataIndex;
                         }
                         else
                         {
                             CreateAddIR(ir, CallDelegateEndInvoke_ret);
                             ir->methodInfo = methodDataIndex;
-                            ir->asyncResult = __argIdxs[1];
+                            ir->argIdxs = argIdxDataIndex;
                             ir->ret = retIdx;
                         }
                         continue;

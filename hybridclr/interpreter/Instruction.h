@@ -3823,18 +3823,23 @@ struct IRCallDelegateBeginInvoke : IRCommon
     uint8_t __pad15;
 };
 
+
 struct IRCallDelegateEndInvoke_void : IRCommon
 {
-    uint16_t asyncResult;
+    uint8_t __pad2;
+    uint8_t __pad3;
     uint32_t methodInfo;
+    uint32_t argIdxs;
+    uint8_t __pad12;
+    uint8_t __pad13;
+    uint8_t __pad14;
+    uint8_t __pad15;
 };
 
 struct IRCallDelegateEndInvoke_ret : IRCommon
 {
-    uint16_t asyncResult;
     uint16_t ret;
-    uint8_t __pad6;
-    uint8_t __pad7;
+    uint32_t argIdxs;
     uint32_t methodInfo;
     uint8_t __pad12;
     uint8_t __pad13;

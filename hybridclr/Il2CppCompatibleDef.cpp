@@ -105,6 +105,7 @@ Il2CppMethodPointer InitAndGetInterpreterDirectlyCallMethodPointerSlow(MethodInf
             method->virtualMethodPointer = method->virtualMethodPointerCallByInterp;
         }
         method->isInterpterImpl = 1;
+        method->isInterpterImplAndILBody = metadata::IsImplILBody(method);
     }
     return method->methodPointerCallByInterp;
 }

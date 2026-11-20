@@ -98,6 +98,9 @@ class InterpreterModule
     static const MethodInfo* GetMethodInfoByReversePInvokeWrapperMethodPointer(Il2CppMethodPointer methodPointer);
     static int32_t GetWrapperIndexByReversePInvokeWrapperMethodPointer(Il2CppMethodPointer methodPointer);
 
+    static Il2CppObject* InvokeDelegateBeginInvoke(const MethodInfo* method, uint16_t* argIdxs, StackObject* localVarBase);
+    static void InvokeDelegateEndInvoke(const MethodInfo* method, const uint16_t* argIdxs, StackObject* localVarBase, void* ret);
+
     static const char* GetValueTypeSignature(const char* fullName);
 
     static bool IsMethodInfoPointer(void* pointer);
