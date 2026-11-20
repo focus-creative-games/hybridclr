@@ -21,12 +21,60 @@
 #include "Il2CppCompatibleDef.h"
 
 #include "vm/Runtime.h"
+#include "vm/Assembly.h"
+#include "vm/Class.h"
+#include "vm/Exception.h"
+#include "vm/Reflection.h"
+#include "utils/StringUtils.h"
 
 #include "metadata/MetadataModule.h"
 #include "interpreter/InterpreterModule.h"
 
 namespace hybridclr
 {
+static void ResolveStrippedNetStandardAssemblyNames(il2cpp::vm::TypeNameParseInfo& info)
+{
+    if (info.assembly_name().name == "netstandard")
+    {
+        Il2CppClass* klass = metadata::Image::FindNetStandardExportedType(info.ns().c_str(), info.name().c_str());
+        if (klass)
+        {
+            il2cpp::vm::TypeNameParseInfo::AssemblyName assemblyName;
+            assemblyName.name = klass->image->nameNoExt;
+            info.SetAssemblyName(assemblyName);
+        }
+    }
+
+    // This is a mutable, locally owned parse tree. IL2CPP exposes its arguments through a const view only.
+    for (const il2cpp::vm::TypeNameParseInfo& argument : info.type_arguments())
+    {
+        ResolveStrippedNetStandardAssemblyNames(const_cast<il2cpp::vm::TypeNameParseInfo&>(argument));
+    }
+}
+
+Il2CppReflectionType* GetReflectionTypeFromName(Il2CppString* name)
+{
+    std::string typeName = il2cpp::utils::StringUtils::Utf16ToUtf8(il2cpp::utils::StringUtils::GetChars(name));
+    il2cpp::vm::TypeNameParseInfo info;
+    il2cpp::vm::TypeNameParser parser(typeName, info, false);
+    if (!parser.Parse())
+    {
+        il2cpp::vm::Exception::Raise(il2cpp::vm::Exception::GetArgumentException("typeName", "Invalid type name"));
+    }
+
+    // Unity's linker normally removes the netstandard facade. Preserve normal forwarding when it is retained.
+    if (!il2cpp::vm::Assembly::GetLoadedAssembly("netstandard"))
+    {
+        ResolveStrippedNetStandardAssemblyNames(info);
+    }
+    const Il2CppType* type = il2cpp::vm::Class::il2cpp_type_from_type_info(info, il2cpp::vm::kTypeSearchFlagThrowOnError);
+    if (!type)
+    {
+        il2cpp::vm::Exception::Raise(il2cpp::vm::Exception::GetTypeLoadException(info));
+    }
+    return il2cpp::vm::Reflection::GetTypeObject(type);
+}
+
 Il2CppMethodPointer InitAndGetInterpreterDirectlyCallMethodPointerSlow(MethodInfo* method)
 {
     IL2CPP_ASSERT(!method->initInterpCallMethodPointer);
