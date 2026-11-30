@@ -656,6 +656,7 @@ class InterpreterImage : public Image
     CustomAttributeDataWriter _tempFieldBlob;
     CustomAttributeDataWriter _tempPropertyBlob;
     std::vector<CustomAttribute> _customAttribues;
+    std::vector<const MethodInfo*> _genericCustomAttributeConstructors;
 
     std::vector<PropertyDetail> _propeties;
     std::vector<EventDetail> _events;
