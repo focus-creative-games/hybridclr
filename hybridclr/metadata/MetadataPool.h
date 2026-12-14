@@ -19,7 +19,6 @@
 // SOFTWARE.
 
 #pragma once
-
 #include "../CommonDef.h"
 
 #include "metadata/GenericMetadata.h"
@@ -47,7 +46,6 @@ class MetadataPool
   public:
     static void Initialize();
     static const Il2CppType* GetPooledIl2CppType(const Il2CppType& type);
-    static Il2CppType* ShallowCloneIl2CppType(const Il2CppType* type);
     static const Il2CppArrayType* GetPooledIl2CppArrayType(const Il2CppType* elementType, uint32_t rank);
 };
 } // namespace metadata

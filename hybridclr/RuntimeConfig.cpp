@@ -19,102 +19,157 @@
 // SOFTWARE.
 
 #include "RuntimeConfig.h"
+#include "utils/AtomicUtil.h"
+
 
 #include "vm/Exception.h"
+#include "vm/Thread.h"
 
 namespace hybridclr
 {
-static int32_t s_threadObjectStackSize = 1024 * 128;
-static int32_t s_threadFrameStackSize = 1024 * 2;
-static int32_t s_threadExceptionFlowSize = 512;
-static int32_t s_maxMethodBodyCacheSize = 1024;
-static int32_t s_maxMethodInlineDepth = 3;
-static int32_t s_maxInlineableMethodBodySize = 32;
 
-int32_t RuntimeConfig::GetRuntimeOption(RuntimeOptionId optionId)
+int32_t RuntimeConfig::s_objectStackSizeMain = 128 * 1024;
+int32_t RuntimeConfig::s_objectStackSizeWorker = 128 * 1024;
+int32_t RuntimeConfig::s_objectStackMax = 128 * 1024;
+int32_t RuntimeConfig::s_frameStackSizeMain = 2 * 1024;
+int32_t RuntimeConfig::s_frameStackSizeWorker = 2 * 1024;
+int32_t RuntimeConfig::s_frameStackMax = 2 * 1024;
+int32_t RuntimeConfig::s_exceptionFlowSizeMain = 512;
+int32_t RuntimeConfig::s_exceptionFlowSizeWorker = 512;
+int32_t RuntimeConfig::s_exceptionFlowMax = 512;
+
+int32_t* RuntimeConfig::GetOptionStorage(RuntimeOptionId optionId)
 {
     switch (optionId)
     {
-    case RuntimeOptionId::InterpreterThreadObjectStackSize:
-        return s_threadObjectStackSize;
-    case RuntimeOptionId::InterpreterThreadFrameStackSize:
-        return s_threadFrameStackSize;
-    case RuntimeOptionId::InterpreterThreadExceptionFlowSize:
-        return s_threadExceptionFlowSize;
-    case RuntimeOptionId::MaxMethodBodyCacheSize:
-        return s_maxMethodBodyCacheSize;
-    case RuntimeOptionId::MaxMethodInlineDepth:
-        return s_maxMethodInlineDepth;
-    case RuntimeOptionId::MaxInlineableMethodBodySize:
-        return s_maxInlineableMethodBodySize;
+    case RuntimeOptionId::InterpreterObjectStackSizeMain:
+        return &s_objectStackSizeMain;
+    case RuntimeOptionId::InterpreterObjectStackSizeWorker:
+        return &s_objectStackSizeWorker;
+    case RuntimeOptionId::InterpreterObjectStackMax:
+        return &s_objectStackMax;
+    case RuntimeOptionId::InterpreterFrameStackSizeMain:
+        return &s_frameStackSizeMain;
+    case RuntimeOptionId::InterpreterFrameStackSizeWorker:
+        return &s_frameStackSizeWorker;
+    case RuntimeOptionId::InterpreterFrameStackMax:
+        return &s_frameStackMax;
+    case RuntimeOptionId::InterpreterExceptionFlowSizeMain:
+        return &s_exceptionFlowSizeMain;
+    case RuntimeOptionId::InterpreterExceptionFlowSizeWorker:
+        return &s_exceptionFlowSizeWorker;
+    case RuntimeOptionId::InterpreterExceptionFlowMax:
+        return &s_exceptionFlowMax;
     default:
+        return nullptr;
+    }
+}
+
+void RuntimeConfig::ValidateOptionValue(RuntimeOptionId optionId, int32_t value)
+{
+    if (value <= 0)
     {
-        TEMP_FORMAT(optionIdStr, "%d", optionId);
+        TEMP_FORMAT(optionIdStr, "%d", (int)optionId);
+        il2cpp::vm::Exception::Raise(il2cpp::vm::Exception::GetArgumentException(optionIdStr, "runtime option value must be > 0"));
+    }
+
+    switch (optionId)
+    {
+    case RuntimeOptionId::InterpreterObjectStackSizeMain:
+    case RuntimeOptionId::InterpreterObjectStackSizeWorker:
+        if (value > GetInterpreterObjectStackMax())
+        {
+            TEMP_FORMAT(optionIdStr, "%d", (int)optionId);
+            il2cpp::vm::Exception::Raise(il2cpp::vm::Exception::GetArgumentException(optionIdStr, "initial size must be <= max"));
+        }
+        break;
+    case RuntimeOptionId::InterpreterFrameStackSizeMain:
+    case RuntimeOptionId::InterpreterFrameStackSizeWorker:
+        if (value > GetInterpreterFrameStackMax())
+        {
+            TEMP_FORMAT(optionIdStr, "%d", (int)optionId);
+            il2cpp::vm::Exception::Raise(il2cpp::vm::Exception::GetArgumentException(optionIdStr, "initial size must be <= max"));
+        }
+        break;
+    case RuntimeOptionId::InterpreterExceptionFlowSizeMain:
+    case RuntimeOptionId::InterpreterExceptionFlowSizeWorker:
+        if (value > GetInterpreterExceptionFlowMax())
+        {
+            TEMP_FORMAT(optionIdStr, "%d", (int)optionId);
+            il2cpp::vm::Exception::Raise(il2cpp::vm::Exception::GetArgumentException(optionIdStr, "initial size must be <= max"));
+        }
+        break;
+    case RuntimeOptionId::InterpreterObjectStackMax:
+        if (value < GetInterpreterObjectStackSizeMain() || value < GetInterpreterObjectStackSizeWorker())
+        {
+            TEMP_FORMAT(optionIdStr, "%d", (int)optionId);
+            il2cpp::vm::Exception::Raise(il2cpp::vm::Exception::GetArgumentException(optionIdStr, "max must be >= main and worker initial sizes"));
+        }
+        break;
+    case RuntimeOptionId::InterpreterFrameStackMax:
+        if (value < GetInterpreterFrameStackSizeMain() || value < GetInterpreterFrameStackSizeWorker())
+        {
+            TEMP_FORMAT(optionIdStr, "%d", (int)optionId);
+            il2cpp::vm::Exception::Raise(il2cpp::vm::Exception::GetArgumentException(optionIdStr, "max must be >= main and worker initial sizes"));
+        }
+        break;
+    case RuntimeOptionId::InterpreterExceptionFlowMax:
+        if (value < GetInterpreterExceptionFlowSizeMain() || value < GetInterpreterExceptionFlowSizeWorker())
+        {
+            TEMP_FORMAT(optionIdStr, "%d", (int)optionId);
+            il2cpp::vm::Exception::Raise(il2cpp::vm::Exception::GetArgumentException(optionIdStr, "max must be >= main and worker initial sizes"));
+        }
+        break;
+    default:
+        break;
+    }
+}
+
+bool RuntimeConfig::IsCurrentThreadMain()
+{
+    Il2CppThread* main = il2cpp::vm::Thread::Main();
+    Il2CppThread* current = il2cpp::vm::Thread::Current();
+    return main != nullptr && current == main;
+}
+
+int32_t RuntimeConfig::GetRuntimeOption(RuntimeOptionId optionId)
+{
+    int32_t* storage = GetOptionStorage(optionId);
+    if (!storage)
+    {
+        TEMP_FORMAT(optionIdStr, "%d", (int)optionId);
         il2cpp::vm::Exception::Raise(il2cpp::vm::Exception::GetArgumentException(optionIdStr, "invalid runtime option id"));
         return 0;
     }
-    }
+    return utils::AtomicUtil::LoadRelaxed(storage);
 }
 
 void RuntimeConfig::SetRuntimeOption(RuntimeOptionId optionId, int32_t value)
 {
-    switch (optionId)
+    int32_t* storage = GetOptionStorage(optionId);
+    if (!storage)
     {
-    case hybridclr::RuntimeOptionId::InterpreterThreadObjectStackSize:
-        s_threadObjectStackSize = value;
-        break;
-    case hybridclr::RuntimeOptionId::InterpreterThreadFrameStackSize:
-        s_threadFrameStackSize = value;
-        break;
-    case hybridclr::RuntimeOptionId::InterpreterThreadExceptionFlowSize:
-        s_threadExceptionFlowSize = value;
-        break;
-    case RuntimeOptionId::MaxMethodBodyCacheSize:
-        s_maxMethodBodyCacheSize = value;
-        break;
-    case RuntimeOptionId::MaxMethodInlineDepth:
-        s_maxMethodInlineDepth = value;
-        break;
-    case RuntimeOptionId::MaxInlineableMethodBodySize:
-        s_maxInlineableMethodBodySize = value;
-        break;
-    default:
-    {
-        TEMP_FORMAT(optionIdStr, "%d", optionId);
+        TEMP_FORMAT(optionIdStr, "%d", (int)optionId);
         il2cpp::vm::Exception::Raise(il2cpp::vm::Exception::GetArgumentException(optionIdStr, "invalid runtime option id"));
-        break;
+        return;
     }
-    }
+    ValidateOptionValue(optionId, value);
+    utils::AtomicUtil::StoreRelaxed(storage, value);
 }
 
-uint32_t RuntimeConfig::GetInterpreterThreadObjectStackSize()
+uint32_t RuntimeConfig::GetObjectStackInitialSize()
 {
-    return s_threadObjectStackSize;
+    return (uint32_t)(IsCurrentThreadMain() ? GetInterpreterObjectStackSizeMain() : GetInterpreterObjectStackSizeWorker());
 }
 
-uint32_t RuntimeConfig::GetInterpreterThreadFrameStackSize()
+uint32_t RuntimeConfig::GetFrameStackInitialSize()
 {
-    return s_threadFrameStackSize;
+    return (uint32_t)(IsCurrentThreadMain() ? GetInterpreterFrameStackSizeMain() : GetInterpreterFrameStackSizeWorker());
 }
 
-uint32_t RuntimeConfig::GetInterpreterThreadExceptionFlowSize()
+uint32_t RuntimeConfig::GetExceptionFlowInitialSize()
 {
-    return s_threadExceptionFlowSize;
-}
-
-int32_t RuntimeConfig::GetMaxMethodBodyCacheSize()
-{
-    return s_maxMethodBodyCacheSize;
-}
-
-int32_t RuntimeConfig::GetMaxMethodInlineDepth()
-{
-    return s_maxMethodInlineDepth;
-}
-
-int32_t RuntimeConfig::GetMaxInlineableMethodBodySize()
-{
-    return s_maxInlineableMethodBodySize;
+    return (uint32_t)(IsCurrentThreadMain() ? GetInterpreterExceptionFlowSizeMain() : GetInterpreterExceptionFlowSizeWorker());
 }
 
 } // namespace hybridclr

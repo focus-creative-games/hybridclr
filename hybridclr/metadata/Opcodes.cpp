@@ -20,7 +20,11 @@
 
 #include "Opcodes.h"
 
+#include "TokenUtil.h"
+#include "MetadataIndex.h"
 #include "MetadataUtil.h"
+#include "MemberResolve.h"
+#include "../utils/ByteOrder.h"
 
 namespace hybridclr
 {
@@ -302,7 +306,7 @@ OpCodeInfo g_opcodeInfos[(int)OpcodeEnum::__Count] = {
     {OpcodeEnum::STLOC, "stloc", {}, OutputType::None, ArgType::Data, 2, 254, OpcodeValue::STLOC, FlowType::Next, 0},
     {OpcodeEnum::LOCALLOC, "localloc", {}, OutputType::None, ArgType::None, 0, 254, OpcodeValue::LOCALLOC, FlowType::Next, 0},
     {OpcodeEnum::UNUSED57, "unused57", {}, OutputType::None, ArgType::None, 0, 254, OpcodeValue::UNUSED57, FlowType::Next, 0},
-    {OpcodeEnum::ENDFILTER, "endfilter", {}, OutputType::None, ArgType::None, 0, 254, OpcodeValue::ENDFILTER, FlowType::Return, 0},
+    {OpcodeEnum::ENDFILTER, "endfilter", {}, OutputType::None, ArgType::StaticBranch, 0, 254, OpcodeValue::ENDFILTER, FlowType::Return, 0},
     {OpcodeEnum::UNALIGNED_, "unaligned.", {}, OutputType::None, ArgType::Data, 1, 254, OpcodeValue::UNALIGNED_, FlowType::Meta, 0},
     {OpcodeEnum::VOLATILE_, "volatile.", {}, OutputType::None, ArgType::None, 0, 254, OpcodeValue::VOLATILE_, FlowType::Meta, 0},
     {OpcodeEnum::TAIL_, "tail.", {}, OutputType::None, ArgType::None, 0, 254, OpcodeValue::TAIL_, FlowType::Meta, 0},
@@ -326,6 +330,83 @@ OpCodeInfo g_opcodeInfos[(int)OpcodeEnum::__Count] = {
     //!!!}}OPCODE_INFO
 };
 
+namespace
+{
+const OpCodeInfo* GetDefinedOpCodeInfo(uint32_t index)
+{
+    switch (g_opcodeInfos[index].id)
+    {
+    case OpcodeEnum::UNUSED99:
+    case OpcodeEnum::UNUSED58:
+    case OpcodeEnum::UNUSED1:
+    case OpcodeEnum::UNUSED5:
+    case OpcodeEnum::UNUSED6:
+    case OpcodeEnum::UNUSED7:
+    case OpcodeEnum::UNUSED8:
+    case OpcodeEnum::UNUSED9:
+    case OpcodeEnum::UNUSED10:
+    case OpcodeEnum::UNUSED11:
+    case OpcodeEnum::UNUSED12:
+    case OpcodeEnum::UNUSED13:
+    case OpcodeEnum::UNUSED14:
+    case OpcodeEnum::UNUSED15:
+    case OpcodeEnum::UNUSED16:
+    case OpcodeEnum::UNUSED17:
+    case OpcodeEnum::UNUSED50:
+    case OpcodeEnum::UNUSED18:
+    case OpcodeEnum::UNUSED19:
+    case OpcodeEnum::UNUSED20:
+    case OpcodeEnum::UNUSED21:
+    case OpcodeEnum::UNUSED22:
+    case OpcodeEnum::UNUSED23:
+    case OpcodeEnum::UNUSED24:
+    case OpcodeEnum::UNUSED25:
+    case OpcodeEnum::UNUSED59:
+    case OpcodeEnum::UNUSED60:
+    case OpcodeEnum::UNUSED61:
+    case OpcodeEnum::UNUSED62:
+    case OpcodeEnum::UNUSED63:
+    case OpcodeEnum::UNUSED64:
+    case OpcodeEnum::UNUSED65:
+    case OpcodeEnum::UNUSED66:
+    case OpcodeEnum::UNUSED67:
+    case OpcodeEnum::UNUSED26:
+    case OpcodeEnum::UNUSED27:
+    case OpcodeEnum::UNUSED28:
+    case OpcodeEnum::UNUSED29:
+    case OpcodeEnum::UNUSED30:
+    case OpcodeEnum::UNUSED31:
+    case OpcodeEnum::UNUSED32:
+    case OpcodeEnum::UNUSED33:
+    case OpcodeEnum::UNUSED34:
+    case OpcodeEnum::UNUSED35:
+    case OpcodeEnum::UNUSED36:
+    case OpcodeEnum::UNUSED37:
+    case OpcodeEnum::UNUSED38:
+    case OpcodeEnum::UNUSED39:
+    case OpcodeEnum::UNUSED40:
+    case OpcodeEnum::UNUSED41:
+    case OpcodeEnum::UNUSED42:
+    case OpcodeEnum::UNUSED43:
+    case OpcodeEnum::UNUSED44:
+    case OpcodeEnum::UNUSED45:
+    case OpcodeEnum::UNUSED46:
+    case OpcodeEnum::UNUSED47:
+    case OpcodeEnum::UNUSED48:
+    case OpcodeEnum::UNUSED56:
+    case OpcodeEnum::UNUSED57:
+    case OpcodeEnum::UNUSED:
+    case OpcodeEnum::UNUSED53:
+    case OpcodeEnum::UNUSED54:
+    case OpcodeEnum::UNUSED55:
+    case OpcodeEnum::UNUSED70:
+        return nullptr;
+    default:
+        return &g_opcodeInfos[index];
+    }
+}
+} // namespace
+
 const OpCodeInfo* DecodeOpCodeInfo(const byte*& ip, const byte* end)
 {
     if (ip >= end)
@@ -335,7 +416,7 @@ const OpCodeInfo* DecodeOpCodeInfo(const byte*& ip, const byte* end)
     byte c = *ip;
     if (c < (byte)OpcodeValue::PREFIX7)
     {
-        return &g_opcodeInfos[c];
+        return GetDefinedOpCodeInfo(c);
     }
     else if (c == (byte)OpcodeValue::PREFIX1)
     {
@@ -344,24 +425,36 @@ const OpCodeInfo* DecodeOpCodeInfo(const byte*& ip, const byte* end)
         {
             return nullptr;
         }
-        return &g_opcodeInfos[(int)(*ip) + (int)OpcodeEnum::ARGLIST];
+        const uint32_t index = (uint32_t)*ip + (uint32_t)OpcodeEnum::ARGLIST;
+        if (index >= (uint32_t)OpcodeEnum::ILLEGAL)
+            return nullptr;
+        return GetDefinedOpCodeInfo(index);
     }
     else
     {
-        IL2CPP_ASSERT(false && "unknown prefix");
         return nullptr;
     }
 }
 
-uint32_t GetOpCodeSize(const byte*& ip, const OpCodeInfo* opCodeInfo)
+uint32_t GetOpCodeSize(const byte* ip, const byte* end, const OpCodeInfo* opCodeInfo)
 {
+    if (!opCodeInfo || ip >= end)
+        return 0;
+    const size_t remaining = (size_t)(end - ip);
     if (opCodeInfo->inlineType != ArgType::Switch)
     {
-        return 1 + opCodeInfo->inlineParam;
+        const uint32_t size = 1 + (uint32_t)opCodeInfo->inlineParam;
+        return size <= remaining ? size : 0;
     }
     else
     {
-        return metadata::GetI4LittleEndian(ip + 1) * 4 + 5;
+        if (remaining < 5)
+            return 0;
+        const uint32_t count = (uint32_t)utils::ByteOrder::GetI4LittleEndian(ip + 1);
+        // Divide before multiplying: the count is untrusted and can approach UINT32_MAX.
+        if (count > (remaining - 5) / 4 || count > (UINT32_MAX - 5) / 4)
+            return 0;
+        return 5 + count * 4;
     }
 }
 } // namespace metadata

@@ -34,10 +34,18 @@
 #include "vm/MetadataCache.h"
 
 #include "Image.h"
-#include "MetadataModule.h"
+#include "TokenUtil.h"
+#include "MetadataIndex.h"
 #include "MetadataUtil.h"
+#include "MemberResolve.h"
+#include "../profiler/Profiler.h"
 #include "ConsistentAOTHomologousImage.h"
 #include "SuperSetAOTHomologousImage.h"
+#include "../utils/ExceptionUtil.h"
+#include "../utils/MemoryUtil.h"
+#include "../utils/StringUtil.h"
+#include "../utils/ExceptionUtil.h"
+#include "../interop/Il2CppApi.h"
 
 namespace hybridclr
 {
@@ -66,7 +74,7 @@ static const char* CreateAssemblyNameWithoutExt(const char* assemblyName)
     }
     else
     {
-        return CopyString(assemblyName);
+        return utils::StringUtil::CopyString(assemblyName);
     }
 }
 
@@ -75,7 +83,7 @@ static Il2CppAssembly* CreatePlaceHolderAssembly(const char* assemblyName)
     auto ass = new (HYBRIDCLR_MALLOC_ZERO(sizeof(Il2CppAssembly))) Il2CppAssembly;
     auto image2 = new (HYBRIDCLR_MALLOC_ZERO(sizeof(Il2CppImage))) Il2CppImage;
     ass->image = image2;
-    ass->image->name = CopyString(assemblyName);
+    ass->image->name = utils::StringUtil::CopyString(assemblyName);
     ass->image->nameNoExt = ass->aname.name = CreateAssemblyNameWithoutExt(assemblyName);
     image2->assembly = ass;
     s_placeHolderAssembies.push_back(ass);
@@ -104,10 +112,10 @@ void Assembly::InitializePlaceHolderAssemblies()
 {
     for (const char** ptrPlaceHolderName = g_placeHolderAssemblies; *ptrPlaceHolderName; ++ptrPlaceHolderName)
     {
-        const char* nameWithExtension = ConcatNewString(*ptrPlaceHolderName, ".dll");
+        const char* nameWithExtension = utils::StringUtil::ConcatNewString(*ptrPlaceHolderName, ".dll");
         Il2CppAssembly* placeHolderAss = CreatePlaceHolderAssembly(nameWithExtension);
         HYBRIDCLR_FREE((void*)nameWithExtension);
-        il2cpp::vm::MetadataCache::RegisterInterpreterAssembly(placeHolderAss);
+        interop::Il2CppApi::RegisterInterpreterAssembly(placeHolderAss);
     }
 }
 
@@ -134,38 +142,45 @@ Il2CppAssembly* Assembly::Create(const byte* assemblyData, uint64_t length, cons
 
     if (!assemblyData)
     {
-        il2cpp::vm::Exception::Raise(il2cpp::vm::Exception::GetArgumentNullException("rawAssembly is null"));
+        utils::ExceptionUtil::RaiseArgumentNullException("rawAssembly is null");
     }
 
     uint32_t imageId = InterpreterImage::AllocImageIndex((uint32_t)length);
     if (imageId == kInvalidImageIndex)
     {
-        il2cpp::vm::Exception::Raise(il2cpp::vm::Exception::GetExecutionEngineException("InterpreterImage::AllocImageIndex failed"));
+        utils::ExceptionUtil::RaiseExecutionEngineException("InterpreterImage::AllocImageIndex failed");
     }
     InterpreterImage* image = new InterpreterImage(imageId);
 
-    assemblyData = (const byte*)CopyBytes(assemblyData, length);
-    LoadImageErrorCode err = image->Load(assemblyData, (size_t)length);
+    assemblyData = (const byte*)utils::MemoryUtil::CopyBytes(assemblyData, length);
+    HYBRIDCLR_INTERNAL_PROFILER_RECORD_ALLOC(profiler::MemoryTag::PeImage, (int64_t)length);
+    HYBRIDCLR_INTERNAL_PROFILER_ADD_GAUGE(profiler::CounterId::ImageCount, 1);
 
-    if (err != LoadImageErrorCode::OK)
+    LoadImageErrorCode err;
     {
-        TEMP_FORMAT(errMsg, "LoadImageErrorCode:%d", (int)err);
-        il2cpp::vm::Exception::Raise(il2cpp::vm::Exception::GetBadImageFormatException(errMsg));
-        // when load a bad image, mean a fatal error. we don't clean image on purpose.
-    }
-
-    if (rawSymbolStoreBytes)
-    {
-        rawSymbolStoreBytes = (const byte*)CopyBytes(rawSymbolStoreBytes, rawSymbolStoreLength);
-        err = image->LoadPDB(rawSymbolStoreBytes, (size_t)rawSymbolStoreLength);
+        HYBRIDCLR_INTERNAL_PROFILER_TIMING_SCOPE(profiler::CounterId::LoadImageTimeNs);
+        err = image->Load(assemblyData, (size_t)length);
         if (err != LoadImageErrorCode::OK)
         {
-            TEMP_FORMAT(errMsg, "LoadPDB Error:%d", (int)err);
-            il2cpp::vm::Exception::Raise(il2cpp::vm::Exception::GetBadImageFormatException(errMsg));
+            TEMP_FORMAT(errMsg, "LoadImageErrorCode:%d", (int)err);
+            utils::ExceptionUtil::RaiseBadImageFormatException(errMsg);
+            // when load a bad image, mean a fatal error. we don't clean image on purpose.
+        }
+
+        if (rawSymbolStoreBytes)
+        {
+            rawSymbolStoreBytes = (const byte*)utils::MemoryUtil::CopyBytes(rawSymbolStoreBytes, rawSymbolStoreLength);
+            HYBRIDCLR_INTERNAL_PROFILER_ADD_GAUGE(profiler::CounterId::PdbBytes, (int64_t)rawSymbolStoreLength);
+            err = image->LoadPDB(rawSymbolStoreBytes, (size_t)rawSymbolStoreLength);
+            if (err != LoadImageErrorCode::OK)
+            {
+                TEMP_FORMAT(errMsg, "LoadPDB Error:%d", (int)err);
+                utils::ExceptionUtil::RaiseBadImageFormatException(errMsg);
+            }
         }
     }
 
-    TbAssembly data = image->GetRawImage().ReadAssembly(1);
+    TbAssembly data = image->GetMetaReader().ReadAssembly(1);
     const char* nameNoExt = image->GetStringFromRawIndex(data.name);
 
     Il2CppAssembly* ass;
@@ -174,11 +189,10 @@ Il2CppAssembly* Assembly::Create(const byte* assemblyData, uint64_t length, cons
     {
         if (ass->token)
         {
-            RaiseExecutionEngineException("reloading placeholder assembly is not supported!");
+            utils::ExceptionUtil::RaiseExecutionEngineException("reloading placeholder assembly is not supported!");
         }
         image2 = ass->image;
-        HYBRIDCLR_FREE((void*)ass->image->name);
-        HYBRIDCLR_FREE((void*)ass->image->nameNoExt);
+        // Reflection can retain the placeholder's name pointers before its DLL is loaded.
     }
     else
     {
@@ -186,18 +200,26 @@ Il2CppAssembly* Assembly::Create(const byte* assemblyData, uint64_t length, cons
         image2 = new (HYBRIDCLR_MALLOC_ZERO(sizeof(Il2CppImage))) Il2CppImage;
     }
 
+    const bool isPlaceholder = image2->name != nullptr;
     image->InitBasic(image2);
     image->BuildIl2CppAssembly(ass);
     ass->image = image2;
 
     image->BuildIl2CppImage(image2);
-    image2->name = ConcatNewString(ass->aname.name, ".dll");
-    image2->nameNoExt = ass->aname.name;
+    if (isPlaceholder)
+    {
+        ass->aname.name = image2->nameNoExt;
+    }
+    else
+    {
+        image2->name = utils::StringUtil::ConcatNewString(ass->aname.name, ".dll");
+        image2->nameNoExt = ass->aname.name;
+    }
     image2->assembly = ass;
 
     image->InitRuntimeMetadatas();
 
-    il2cpp::vm::MetadataCache::RegisterInterpreterAssembly(ass);
+    interop::Il2CppApi::RegisterInterpreterAssembly(ass);
     return ass;
 }
 
@@ -218,16 +240,18 @@ LoadImageErrorCode Assembly::LoadMetadataForAOTAssembly(const void* dllBytes, ui
         return LoadImageErrorCode::INVALID_HOMOLOGOUS_MODE;
     }
 
-    LoadImageErrorCode err = image->Load((byte*)CopyBytes(dllBytes, dllSize), dllSize);
+    LoadImageErrorCode err = image->Load((byte*)utils::MemoryUtil::CopyBytes(dllBytes, dllSize), dllSize);
+    if (err == LoadImageErrorCode::OK)
+        HYBRIDCLR_INTERNAL_PROFILER_RECORD_ALLOC(profiler::MemoryTag::PeImage, (int64_t)dllSize);
     if (err != LoadImageErrorCode::OK)
     {
         delete image;
         return err;
     }
 
-    RawImageBase* rawImage = &image->GetRawImage();
-    TbAssembly data = rawImage->ReadAssembly(1);
-    const char* assName = rawImage->GetStringFromRawIndex(data.name);
+    ICliMetaReader* metaReader = &image->GetMetaReader();
+    TbAssembly data = metaReader->ReadAssembly(1);
+    const char* assName = metaReader->GetStringFromRawIndex(data.name);
     const Il2CppAssembly* aotAss = il2cpp::vm::Assembly::GetLoadedAssembly(assName);
     // FIXME. not free memory.
     if (!aotAss)
@@ -235,7 +259,7 @@ LoadImageErrorCode Assembly::LoadMetadataForAOTAssembly(const void* dllBytes, ui
         delete image;
         return LoadImageErrorCode::AOT_ASSEMBLY_NOT_FIND;
     }
-    if (hybridclr::metadata::IsInterpreterImage(aotAss->image))
+    if (MetadataUtil::IsInterpreterImage(aotAss->image))
     {
         delete image;
         return LoadImageErrorCode::HOMOLOGOUS_ONLY_SUPPORT_AOT_ASSEMBLY;
@@ -248,6 +272,19 @@ LoadImageErrorCode Assembly::LoadMetadataForAOTAssembly(const void* dllBytes, ui
     image->InitRuntimeMetadatas();
     AOTHomologousImage::RegisterLocked(image, lock);
     return LoadImageErrorCode::OK;
+}
+
+Image* Assembly::GetUnderlyingInterpreterImage(const MethodInfo* methodInfo)
+{
+    if (MetadataUtil::IsInterpreterMethod(methodInfo))
+    {
+        return InterpreterImage::GetImage(methodInfo->klass);
+    }
+    else
+    {
+        return (metadata::Image*)AOTHomologousImage::FindImageByAssembly(methodInfo->klass->rank ? il2cpp_defaults.corlib->assembly
+                                                                                                                      : methodInfo->klass->image->assembly);
+    }
 }
 
 } // namespace metadata

@@ -19,32 +19,100 @@
 // SOFTWARE.
 
 #pragma once
-
 #include "CommonDef.h"
+#include "utils/AtomicUtil.h"
 
 namespace hybridclr
 {
+
 enum class RuntimeOptionId
 {
-    InterpreterThreadObjectStackSize = 1,
-    InterpreterThreadFrameStackSize = 2,
-    InterpreterThreadExceptionFlowSize = 3,
-    MaxMethodBodyCacheSize = 4,
-    MaxMethodInlineDepth = 5,
-    MaxInlineableMethodBodySize = 6,
+    InterpreterObjectStackSizeMain = 1,
+    InterpreterObjectStackSizeWorker = 2,
+    InterpreterObjectStackMax = 3,
+    InterpreterFrameStackSizeMain = 4,
+    InterpreterFrameStackSizeWorker = 5,
+    InterpreterFrameStackMax = 6,
+    InterpreterExceptionFlowSizeMain = 7,
+    InterpreterExceptionFlowSizeWorker = 8,
+    InterpreterExceptionFlowMax = 9,
 };
 
 class RuntimeConfig
 {
   public:
+
+    // Dynamic get/set (C# RuntimeApi bridge). Prefer typed Get* below at C++ call sites.
     static int32_t GetRuntimeOption(RuntimeOptionId optionId);
     static void SetRuntimeOption(RuntimeOptionId optionId, int32_t value);
 
-    static uint32_t GetInterpreterThreadObjectStackSize();
-    static uint32_t GetInterpreterThreadFrameStackSize();
-    static uint32_t GetInterpreterThreadExceptionFlowSize();
-    static int32_t GetMaxMethodBodyCacheSize();
-    static int32_t GetMaxMethodInlineDepth();
-    static int32_t GetMaxInlineableMethodBodySize();
+    // Each option is independently readable while another thread updates it.
+    static int32_t GetInterpreterObjectStackSizeMain()
+    {
+        return utils::AtomicUtil::LoadRelaxed(&s_objectStackSizeMain);
+    }
+
+    static int32_t GetInterpreterObjectStackSizeWorker()
+    {
+        return utils::AtomicUtil::LoadRelaxed(&s_objectStackSizeWorker);
+    }
+
+    static int32_t GetInterpreterObjectStackMax()
+    {
+        return utils::AtomicUtil::LoadRelaxed(&s_objectStackMax);
+    }
+
+    static int32_t GetInterpreterFrameStackSizeMain()
+    {
+        return utils::AtomicUtil::LoadRelaxed(&s_frameStackSizeMain);
+    }
+
+    static int32_t GetInterpreterFrameStackSizeWorker()
+    {
+        return utils::AtomicUtil::LoadRelaxed(&s_frameStackSizeWorker);
+    }
+
+    static int32_t GetInterpreterFrameStackMax()
+    {
+        return utils::AtomicUtil::LoadRelaxed(&s_frameStackMax);
+    }
+
+    static int32_t GetInterpreterExceptionFlowSizeMain()
+    {
+        return utils::AtomicUtil::LoadRelaxed(&s_exceptionFlowSizeMain);
+    }
+
+    static int32_t GetInterpreterExceptionFlowSizeWorker()
+    {
+        return utils::AtomicUtil::LoadRelaxed(&s_exceptionFlowSizeWorker);
+    }
+
+    static int32_t GetInterpreterExceptionFlowMax()
+    {
+        return utils::AtomicUtil::LoadRelaxed(&s_exceptionFlowMax);
+    }
+
+    static bool IsCurrentThreadMain();
+
+    // Fixed capacity for the current thread.
+    static uint32_t GetObjectStackInitialSize();
+    static uint32_t GetFrameStackInitialSize();
+    static uint32_t GetExceptionFlowInitialSize();
+
+  private:
+    static int32_t* GetOptionStorage(RuntimeOptionId optionId);
+    static void ValidateOptionValue(RuntimeOptionId optionId, int32_t value);
+
+    static int32_t s_objectStackSizeMain;
+    static int32_t s_objectStackSizeWorker;
+    static int32_t s_objectStackMax;
+    static int32_t s_frameStackSizeMain;
+    static int32_t s_frameStackSizeWorker;
+    static int32_t s_frameStackMax;
+    static int32_t s_exceptionFlowSizeMain;
+    static int32_t s_exceptionFlowSizeWorker;
+    static int32_t s_exceptionFlowMax;
+
 };
+
 } // namespace hybridclr

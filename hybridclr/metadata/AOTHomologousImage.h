@@ -28,7 +28,7 @@ namespace metadata
 struct AOTFieldData
 {
     uint32_t typeDefIndex; // rowIndex - 1
-    const Il2CppFieldDefinition* fieldDef;
+    TypeFieldIndex fieldIndex;  // field index in container type
 };
 
 enum class HomologousImageMode

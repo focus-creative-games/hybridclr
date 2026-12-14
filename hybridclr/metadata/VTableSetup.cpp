@@ -22,10 +22,15 @@
 
 #include <algorithm>
 
+#include "hybridclr/metadata/InterpreterImage.h"
+#include "il2cpp-api-types.h"
 #include "vm/GlobalMetadata.h"
 #include "metadata/GenericMetadata.h"
+#include "vm/GlobalMetadataFileInternals.h"
 
-#include "MetadataModule.h"
+#include "../utils/ExceptionUtil.h"
+#include "MetadataUtil.h"
+#include "../interop/MetadataCompat.h"
 
 namespace hybridclr
 {
@@ -40,7 +45,7 @@ const Il2CppType* TryInflateIfNeed(const Il2CppType* containerType, const Il2Cpp
             return containerType;
         }
     }
-    return TryInflateIfNeed(containerType, selfType);
+    return MetadataUtil::TryInflateIfNeed(containerType, selfType);
 }
 
 VTableSetUp* VTableSetUp::InflateVts(Il2CppType2TypeDeclaringTreeMap& cache, VTableSetUp* genericType, const Il2CppType* type)
@@ -49,12 +54,12 @@ VTableSetUp* VTableSetUp::InflateVts(Il2CppType2TypeDeclaringTreeMap& cache, VTa
     VTableSetUp* tdt = new (HYBRIDCLR_MALLOC_ZERO(sizeof(VTableSetUp))) VTableSetUp();
     tdt->_type = type;
     tdt->_typeDef = genericType->_typeDef;
-    tdt->_parent = genericType->_parent ? BuildByType(cache, TryInflateIfNeed(type, genericType->_parent->_type)) : nullptr;
+    tdt->_parent = genericType->_parent ? BuildByType(cache, MetadataUtil::TryInflateIfNeed(type, genericType->_parent->_type)) : nullptr;
     tdt->_name = genericType->_name;
 
     for (VTableSetUp* gintf : genericType->_interfaces)
     {
-        const Il2CppType* intType = TryInflateIfNeed(type, gintf->_type);
+        const Il2CppType* intType = MetadataUtil::TryInflateIfNeed(type, gintf->_type);
         VTableSetUp* intf = BuildByType(cache, intType);
         tdt->_interfaces.push_back(intf);
     }
@@ -96,36 +101,39 @@ VTableSetUp* VTableSetUp::BuildByType(Il2CppType2TypeDeclaringTreeMap& cache, co
         return cache[type] = gidt;
     }
     VTableSetUp* tdt = new (HYBRIDCLR_MALLOC_ZERO(sizeof(VTableSetUp))) VTableSetUp();
-    const Il2CppTypeDefinition* typeDef = GetUnderlyingTypeDefinition(type);
-    const char* ns = il2cpp::vm::GlobalMetadata::GetStringFromIndex(typeDef->namespaceIndex);
-    const char* name = il2cpp::vm::GlobalMetadata::GetStringFromIndex(typeDef->nameIndex);
+    Il2CppMetadataTypeHandle typeHandle = MetadataUtil::GetUnderlyingTypeHandle(type);
+    HYBRIDCLR_DECODE_TYPE_DEFINITION_FROM_HANDLE(typeDef, typeHandle);
+    const char* ns = interop::Il2CppApi::GetCStringFromIndex(typeDef->namespaceIndex);
+    const char* name = interop::Il2CppApi::GetCStringFromIndex(typeDef->nameIndex);
     const Il2CppType* parentType = nullptr;
     if (typeDef->parentIndex != kInvalidIndex)
     {
-        parentType = il2cpp::vm::GlobalMetadata::GetIl2CppTypeFromIndex(typeDef->parentIndex);
+        parentType = MetadataUtil::GetParentIl2CppTypeFromTypeHandle(typeHandle);
     }
     tdt->_type = type;
-    tdt->_typeDef = typeDef;
+    tdt->_typeHandle = typeHandle;
+    tdt->_typeDef = *typeDef;
     tdt->_parent = parentType ? BuildByType(cache, parentType) : nullptr;
     tdt->_name = name;
 
     for (uint32_t i = 0; i < typeDef->interfaces_count; i++)
     {
-        const Il2CppType* intType = il2cpp::vm::GlobalMetadata::GetInterfaceFromOffset(typeDef, i);
+        const Il2CppType* intType = interop::Il2CppApi::GetInterfaceFromOffset(typeHandle, i);
         VTableSetUp* intf = BuildByType(cache, intType);
         tdt->_interfaces.push_back(intf);
     }
 
     for (uint32_t i = 0; i < typeDef->method_count; i++)
     {
-        const Il2CppMethodDefinition* methodDef = il2cpp::vm::GlobalMetadata::GetMethodDefinitionFromIndex(typeDef->methodStart + i);
-        const char* methodName = il2cpp::vm::GlobalMetadata::GetStringFromIndex(methodDef->nameIndex);
-        if (hybridclr::metadata::IsVirtualMethod(methodDef->flags))
+        Il2CppMetadataMethodDefinitionHandle methodHandle = interop::Il2CppApi::GetMethodHandleFromIndex(typeDef->methodStart + i);
+        HYBRIDCLR_DECODE_METHOD_DEFINITION_FROM_HANDLE(methodDef, methodHandle);
+        const char* methodName = interop::Il2CppApi::GetCStringFromIndex(methodDef->nameIndex);
+        if (MetadataUtil::IsVirtualMethod(methodDef->flags))
         {
-            tdt->_virtualMethods.push_back({type, methodDef, methodName});
+            tdt->_virtualMethods.push_back({type, methodHandle, methodName});
         }
     }
-    if (hybridclr::metadata::IsInterface(typeDef->flags))
+    if (MetadataUtil::IsInterface(typeDef->flags))
     {
         tdt->ComputeInterfaceVtables(cache);
     }
@@ -139,7 +147,9 @@ VTableSetUp* VTableSetUp::BuildByType(Il2CppType2TypeDeclaringTreeMap& cache, co
 
 inline bool IsOverrideMethod(const GenericClassMethod& m1, const GenericClassMethod& m2)
 {
-    return hybridclr::metadata::IsOverrideMethod(m1.type, m1.method, m2.type, m2.method);
+    HYBRIDCLR_DECODE_METHOD_DEFINITION_FROM_HANDLE(methodDef1, m1.method);
+    HYBRIDCLR_DECODE_METHOD_DEFINITION_FROM_HANDLE(methodDef2, m2.method);
+    return MemberResolve::IsOverrideMethod(m1.type, *methodDef1, m2.type, *methodDef2);
 }
 
 uint16_t FindLastSameMethod(std::vector<GenericClassMethod>& methods, uint32_t maxIdx, const GenericClassMethod& find, bool notSealed)
@@ -189,15 +199,17 @@ bool FindType(const std::vector<RawInterfaceOffsetInfo>& interfaceOffsetInfos, c
 
 void VTableSetUp::ComputeInterfaceVtables(Il2CppType2TypeDeclaringTreeMap& cache)
 {
-    IL2CPP_ASSERT(hybridclr::metadata::IsInterface(_typeDef->flags));
+    IL2CPP_ASSERT(MetadataUtil::IsInterface(_typeDef.flags));
 
     if (IsInterType())
     {
         uint16_t slotIdx = 0;
         for (auto& vm : _virtualMethods)
         {
-            Il2CppMethodDefinition* methodDef = const_cast<Il2CppMethodDefinition*>(vm.method);
+#if IL2CPP_DEBUG
+            HYBRIDCLR_DECODE_METHOD_DEFINITION_FROM_HANDLE(methodDef, vm.method);
             IL2CPP_ASSERT(methodDef->slot == slotIdx);
+#endif
             slotIdx++;
         }
     }
@@ -222,27 +234,29 @@ void VTableSetUp::ComputeVtables(Il2CppType2TypeDeclaringTreeMap& cache)
     }
 }
 
-const Il2CppType* VTableSetUp::FindImplType(const Il2CppMethodDefinition* methodDef)
+// FIXME: This function is not correct.
+const Il2CppType* VTableSetUp::FindImplType(const MethodInfo* methodInfo)
 {
-    Il2CppTypeDefinition* declarType = (Il2CppTypeDefinition*)il2cpp::vm::GlobalMetadata::GetTypeHandleFromIndex(methodDef->declaringType);
+    const Il2CppType* declaringType = &methodInfo->klass->byval_arg;
     for (VTableSetUp* cur = this; cur; cur = cur->_parent)
     {
-        if (declarType == cur->_typeDef)
+        if (il2cpp::metadata::Il2CppTypeEqualityComparer::AreEqual(declaringType, cur->_type))
         {
             return cur->_type;
         }
         for (VTableSetUp* itf : cur->_interfaces)
         {
-            if (declarType == itf->_typeDef)
+            if (il2cpp::metadata::Il2CppTypeEqualityComparer::AreEqual(declaringType, itf->_type))
             {
                 return itf->_type;
             }
         }
     }
+
+    Il2CppClass* declaringClass = methodInfo->klass;
     TEMP_FORMAT(errMsg, "VTableSetUp::FindImplType can't find impl type for method:%s.%s::%s",
-                il2cpp::vm::GlobalMetadata::GetStringFromIndex(declarType->namespaceIndex),
-                il2cpp::vm::GlobalMetadata::GetStringFromIndex(declarType->nameIndex), il2cpp::vm::GlobalMetadata::GetStringFromIndex(methodDef->nameIndex));
-    RaiseExecutionEngineException(errMsg);
+                declaringClass->name, declaringClass->namespaze, methodInfo->name);
+    il2cpp::vm::Exception::Raise(il2cpp::vm::Exception::GetMissingMethodException(errMsg));
     return nullptr;
 }
 
@@ -265,22 +279,24 @@ static void RaiseParentOverridedMethodNotFindException(const Il2CppType* type, c
         il2cpp::vm::Exception::Raise(il2cpp::vm::Exception::GetTypeLoadException("type not exists"));
     }
 
-    const Il2CppTypeDefinition* typeDefinition = GetUnderlyingTypeDefinition(type);
+    Il2CppMetadataTypeHandle typeHandle = MetadataUtil::GetUnderlyingTypeHandle(type);
+    HYBRIDCLR_DECODE_TYPE_DEFINITION_FROM_HANDLE(typeDef, typeHandle);
 
     TEMP_FORMAT(errMsg, "VTableSetUp fail. virtual method: %s::%s::%s can't be find in declaring type or parent. It may be stripped by il2cpp",
-                il2cpp::vm::GlobalMetadata::GetStringFromIndex(typeDefinition->namespaceIndex),
-                il2cpp::vm::GlobalMetadata::GetStringFromIndex(typeDefinition->nameIndex), methodName);
+                interop::Il2CppApi::GetCStringFromIndex(typeDef->namespaceIndex), interop::Il2CppApi::GetCStringFromIndex(typeDef->nameIndex), methodName);
     il2cpp::vm::Exception::Raise(il2cpp::vm::Exception::GetMissingMethodException(errMsg));
 }
 
-const GenericClassMethod* VTableSetUp::FindImplMethod(const Il2CppType* containerType, const Il2CppMethodDefinition* methodDef)
+const GenericClassMethod* VTableSetUp::FindImplMethod(const Il2CppType* containerType, Il2CppMetadataMethodDefinitionHandle methodHandle)
 {
+    HYBRIDCLR_DECODE_METHOD_DEFINITION_FROM_HANDLE(methodDef, methodHandle);
     for (VTableSetUp* curTdt = this; curTdt; curTdt = curTdt->_parent)
     {
         for (int idx = (int)curTdt->_virtualMethods.size() - 1; idx >= 0; idx--)
         {
             GenericClassMethod& pvm = curTdt->_virtualMethods[idx];
-            if (hybridclr::metadata::IsOverrideMethod(containerType, methodDef, pvm.type, pvm.method))
+            HYBRIDCLR_DECODE_METHOD_DEFINITION_FROM_HANDLE(pvmMethodDef, pvm.method);
+            if (MemberResolve::IsOverrideMethod(containerType, *methodDef, pvm.type, *pvmMethodDef))
             {
                 return &pvm;
             }
@@ -289,19 +305,21 @@ const GenericClassMethod* VTableSetUp::FindImplMethod(const Il2CppType* containe
     return nullptr;
 }
 
-const GenericClassMethod* VTableSetUp::FindPublicImplMethodForInterface(const Il2CppType* containerType, const Il2CppMethodDefinition* methodDef,
+const GenericClassMethod* VTableSetUp::FindPublicImplMethodForInterface(const Il2CppType* containerType, Il2CppMetadataMethodDefinitionHandle methodHandle,
                                                                         bool searchHierarchy)
 {
+    HYBRIDCLR_DECODE_METHOD_DEFINITION_FROM_HANDLE(methodDef, methodHandle);
     for (VTableSetUp* curTdt = this; curTdt; curTdt = searchHierarchy ? curTdt->_parent : nullptr)
     {
         for (int idx = (int)curTdt->_virtualMethods.size() - 1; idx >= 0; idx--)
         {
             GenericClassMethod& pvm = curTdt->_virtualMethods[idx];
-            if (!IsPublicMethod(pvm.method->flags))
+            HYBRIDCLR_DECODE_METHOD_DEFINITION_FROM_HANDLE(pvmMethodDef, pvm.method);
+            if (!MetadataUtil::IsPublicMethod(pvmMethodDef->flags))
             {
                 continue;
             }
-            if (hybridclr::metadata::IsOverrideMethod(containerType, methodDef, pvm.type, pvm.method))
+            if (MemberResolve::IsOverrideMethod(containerType, *methodDef, pvm.type, *pvmMethodDef))
             {
                 return &pvm;
             }
@@ -312,19 +330,20 @@ const GenericClassMethod* VTableSetUp::FindPublicImplMethodForInterface(const Il
 
 void VTableSetUp::ComputAotTypeVtables(Il2CppType2TypeDeclaringTreeMap& cache)
 {
-    for (uint16_t i = 0; i < _typeDef->interface_offsets_count; i++)
+    for (uint16_t i = 0; i < _typeDef.interface_offsets_count; i++)
     {
-        Il2CppInterfaceOffsetInfo ioi = il2cpp::vm::GlobalMetadata::GetInterfaceOffsetInfo(_typeDef, i);
+        Il2CppInterfaceOffsetInfo ioi = interop::Il2CppApi::GetInterfaceOffsetInfo(_typeHandle, i);
         _interfaceOffsetInfos.push_back({ioi.interfaceType, BuildByType(cache, ioi.interfaceType), (uint16_t)ioi.offset});
     }
 
     int nullVtableSlotCount = 0;
-    for (uint16_t i = 0; i < _typeDef->vtable_count; i++)
+    for (uint16_t i = 0; i < _typeDef.vtable_count; i++)
     {
-        const Il2CppMethodDefinition* overideMethodDef = il2cpp::vm::GlobalMetadata::GetMethodDefinitionFromVTableSlot(_typeDef, i);
-        if (overideMethodDef == nullptr)
+        const MethodInfo* methodInfo = interop::Il2CppApi::GetMethodInfoFromVTableSlot(_typeHandle, i);
+        // Il2CppMetadataMethodDefinitionHandle overideMethodHandle = interop::Il2CppApi::GetMethodHandleFromVTableSlot(_typeHandle, i);
+        if (methodInfo == nullptr)
         {
-            if (_parent && i < _parent->_typeDef->vtable_count)
+            if (_parent && i < _parent->_typeDef.vtable_count)
             {
                 IL2CPP_ASSERT(_parent->_methodImpls[i].method);
                 _methodImpls.push_back(_parent->_methodImpls[i]);
@@ -336,10 +355,13 @@ void VTableSetUp::ComputAotTypeVtables(Il2CppType2TypeDeclaringTreeMap& cache)
             }
             continue;
         }
-        const Il2CppType* implType = FindImplType(overideMethodDef);
-        const char* methodName = il2cpp::vm::GlobalMetadata::GetStringFromIndex(overideMethodDef->nameIndex);
+        const Il2CppType* implType = FindImplType(methodInfo);
+        Il2CppMetadataMethodDefinitionHandle overideMethodHandle = MetadataUtil::GetMethodDefinitionHandle(methodInfo);
+
+        // HYBRIDCLR_DECODE_METHOD_DEFINITION_FROM_HANDLE(overideMethodDef, overideMethodHandle);
+        // const char* methodName = interop::Il2CppApi::GetCStringFromIndex(overideMethodDef.nameIndex);
         uint16_t slot = i;
-        _methodImpls.push_back({overideMethodDef, implType, slot /*, methodName*/});
+        _methodImpls.push_back({overideMethodHandle, implType, slot /*, methodName*/});
     }
 
     // il2cpp set vtable slot to nullptr if method is abstract, so we fill correct type and method
@@ -347,8 +369,9 @@ void VTableSetUp::ComputAotTypeVtables(Il2CppType2TypeDeclaringTreeMap& cache)
     {
         for (GenericClassMethod& gcm : _virtualMethods)
         {
-            IL2CPP_ASSERT(gcm.method->slot != kInvalidIl2CppMethodSlot);
-            VirtualMethodImpl& vmi = _methodImpls[gcm.method->slot];
+            HYBRIDCLR_DECODE_METHOD_DEFINITION_FROM_HANDLE(gcmMethodDef, gcm.method);
+            IL2CPP_ASSERT(gcmMethodDef->slot != kInvalidIl2CppMethodSlot);
+            VirtualMethodImpl& vmi = _methodImpls[gcmMethodDef->slot];
             if (vmi.method == nullptr)
             {
                 vmi.type = _type;
@@ -362,7 +385,7 @@ void VTableSetUp::ComputAotTypeVtables(Il2CppType2TypeDeclaringTreeMap& cache)
             bool findInterf = false;
             for (RawInterfaceOffsetInfo& rioi : _interfaceOffsetInfos)
             {
-                if (IsTypeEqual(interf->_type, rioi.type))
+                if (MetadataUtil::IsTypeEqual(interf->_type, rioi.type))
                 {
                     for (size_t i = 0; i < interf->_virtualMethods.size(); i++)
                     {
@@ -387,34 +410,35 @@ void VTableSetUp::ComputAotTypeVtables(Il2CppType2TypeDeclaringTreeMap& cache)
         IL2CPP_ASSERT(nullVtableSlotCount == 0);
     }
 
-    IL2CPP_ASSERT(_typeDef->vtable_count == (uint16_t)_methodImpls.size());
+    IL2CPP_ASSERT(_typeDef.vtable_count == (uint16_t)_methodImpls.size());
 }
 
-void VTableSetUp::ApplyOverrideMethod(const GenericClassMethod* overrideParentMethod, const Il2CppMethodDefinition* overrideMethodDef,
+void VTableSetUp::ApplyOverrideMethod(const GenericClassMethod* overrideParentMethod, Il2CppMetadataMethodDefinitionHandle overrideMethodHandle,
                                       uint16_t checkOverrideMaxIdx)
 {
     IL2CPP_ASSERT(overrideParentMethod);
     if (overrideParentMethod)
     {
-        IL2CPP_ASSERT(overrideParentMethod->method->slot != kInvalidIl2CppMethodSlot);
+        HYBRIDCLR_DECODE_METHOD_DEFINITION_FROM_HANDLE(overrideParentMethodDef, overrideParentMethod->method);
+        IL2CPP_ASSERT(overrideParentMethodDef->slot != kInvalidIl2CppMethodSlot);
         // const_cast<Il2CppMethodDefinition*>(vm.method)->slot = overrideParentMethod->method->slot;
-        uint16_t slotIdx = overrideParentMethod->method->slot;
-        const Il2CppMethodDefinition* overrideAncestorMethod = _parent->_methodImpls[slotIdx].method;
-        IL2CPP_ASSERT(overrideAncestorMethod);
+        uint16_t slotIdx = overrideParentMethodDef->slot;
+        Il2CppMetadataMethodDefinitionHandle overrideAncestorMethodHandle = _parent->_methodImpls[slotIdx].method;
+        IL2CPP_ASSERT(overrideAncestorMethodHandle);
 
         VirtualMethodImpl& curImpl = _methodImpls[slotIdx];
         curImpl.type = _type;
-        curImpl.method = overrideMethodDef;
+        curImpl.method = overrideMethodHandle;
         // search hierarchy methods, find match method.
 
         // check override parent virtual methods and
         for (uint16_t idx = 0; idx < checkOverrideMaxIdx; idx++)
         {
             VirtualMethodImpl& vmi = _methodImpls[idx];
-            if (vmi.method == overrideAncestorMethod)
+            if (vmi.method == overrideAncestorMethodHandle)
             {
                 vmi.type = _type;
-                vmi.method = overrideMethodDef;
+                vmi.method = overrideMethodHandle;
             }
         }
     }
@@ -424,6 +448,7 @@ uint16_t VTableSetUp::FindDefaultOverrideExplicitInterfaceSlot(GenericClassMetho
                                                                const std::vector<uint16_t>& implInterfaceOffsetIdxs)
 {
     uint16_t slot = kInvalidIl2CppMethodSlot;
+    HYBRIDCLR_DECODE_METHOD_DEFINITION_FROM_HANDLE(gcmMethodDef, gcm.method);
     for (uint16_t interfaceIdx : implInterfaceOffsetIdxs)
     {
         RawInterfaceOffsetInfo& rioi = _interfaceOffsetInfos[interfaceIdx];
@@ -434,7 +459,8 @@ uint16_t VTableSetUp::FindDefaultOverrideExplicitInterfaceSlot(GenericClassMetho
                 continue;
             }
             VirtualMethodImpl& vmi = _methodImpls[idx];
-            if (IsOverrideMethod(_type, gcm.method, vmi.type, vmi.method))
+            HYBRIDCLR_DECODE_METHOD_DEFINITION_FROM_HANDLE(vmiMethodDef, vmi.method);
+            if (MemberResolve::IsOverrideMethod(_type, *gcmMethodDef, vmi.type, *vmiMethodDef))
             {
                 // IL2CPP_ASSERT(impl.body.methodDef->slot == kInvalidIl2CppMethodSlot);
                 vmi.type = _type;
@@ -448,7 +474,8 @@ uint16_t VTableSetUp::FindDefaultOverrideExplicitInterfaceSlot(GenericClassMetho
 
 uint16_t VTableSetUp::FindExplicitOverrideInterfaceSlot(GenericClassMethod& gcm, const Int32ToUin16Map& explicitImplSlots)
 {
-    auto it = explicitImplSlots.find(gcm.method->token);
+    HYBRIDCLR_DECODE_METHOD_DEFINITION_FROM_HANDLE(gcmMethodDef, gcm.method);
+    auto it = explicitImplSlots.find(gcmMethodDef->token);
     return it != explicitImplSlots.end() ? it->second : kInvalidIl2CppMethodSlot;
 }
 
@@ -479,13 +506,14 @@ static bool IsExpliciteMethodNameMatch(const char* implMethodName, const Il2CppT
 {
     // end with .<methodName>
     std::string fullName;
-    const Il2CppTypeDefinition* typeDef = GetUnderlyingTypeDefinition(targetDeclaringType);
+    Il2CppMetadataTypeHandle typeHandle = MetadataUtil::GetUnderlyingTypeHandle(targetDeclaringType);
+    HYBRIDCLR_DECODE_TYPE_DEFINITION_FROM_HANDLE(typeDef, typeHandle);
     if (typeDef->namespaceIndex != kStringLiteralIndexInvalid)
     {
-        fullName = il2cpp::vm::GlobalMetadata::GetStringFromIndex(typeDef->namespaceIndex);
+        fullName = interop::Il2CppApi::GetCStringFromIndex(typeDef->namespaceIndex);
         fullName += ".";
     }
-    const char* typeName = il2cpp::vm::GlobalMetadata::GetStringFromIndex(typeDef->nameIndex);
+    const char* typeName = interop::Il2CppApi::GetCStringFromIndex(typeDef->nameIndex);
     const char* genericQualifier = strchr(typeName, '`');
     if (genericQualifier)
     {
@@ -515,9 +543,11 @@ static bool IsExpliciteMethodNameMatch(const char* implMethodName, const Il2CppT
 }
 
 void VTableSetUp::ApplyAOTInterfaceExplicitOverride(const std::vector<uint16_t>& implInterfaceOffsetIdxs, Int32ToUin16Map& explicitImplToken2Slots,
-                                                    const Il2CppType* intfType, const Il2CppType* implType, const Il2CppMethodDefinition* implMethod)
+                                                    const Il2CppType* intfType, const Il2CppType* implType,
+                                                    Il2CppMetadataMethodDefinitionHandle implMethodHandle)
 {
-    const char* name1 = il2cpp::vm::GlobalMetadata::GetStringFromIndex(implMethod->nameIndex);
+    HYBRIDCLR_DECODE_METHOD_DEFINITION_FROM_HANDLE(implMethodDef, implMethodHandle);
+    const char* name1 = interop::Il2CppApi::GetCStringFromIndex(implMethodDef->nameIndex);
     for (uint16_t interfaceIdx : implInterfaceOffsetIdxs)
     {
         RawInterfaceOffsetInfo& rioi = _interfaceOffsetInfos[interfaceIdx];
@@ -529,19 +559,20 @@ void VTableSetUp::ApplyAOTInterfaceExplicitOverride(const std::vector<uint16_t>&
         for (uint16_t idx = 0, end = (uint16_t)rioi.tree->_virtualMethods.size(); idx < end; idx++)
         {
             GenericClassMethod& rvm = rioi.tree->_virtualMethods[idx];
-            const char* name2 = il2cpp::vm::GlobalMetadata::GetStringFromIndex(rvm.method->nameIndex);
+            HYBRIDCLR_DECODE_METHOD_DEFINITION_FROM_HANDLE(rvmMethodDef, rvm.method);
+            const char* name2 = interop::Il2CppApi::GetCStringFromIndex(rvmMethodDef->nameIndex);
             if (!IsExpliciteMethodNameMatch(name1, intfType, name2))
             {
                 continue;
             }
-            if (IsOverrideMethodIgnoreName(implType, implMethod, rvm.type, rvm.method))
+            if (MemberResolve::IsOverrideMethodIgnoreName(implType, *implMethodDef, rvm.type, *rvmMethodDef))
             {
                 uint16_t slot = (uint16_t)(idx + rioi.offset);
                 VirtualMethodImpl& ivmi = _methodImpls[slot];
                 _explicitImplSlots.insert(slot);
-                explicitImplToken2Slots.insert({implMethod->token, slot});
+                explicitImplToken2Slots.insert({implMethodDef->token, slot});
                 ivmi.type = implType;
-                ivmi.method = implMethod;
+                ivmi.method = implMethodHandle;
                 // ivmi.name = name1;
                 return;
             }
@@ -550,10 +581,12 @@ void VTableSetUp::ApplyAOTInterfaceExplicitOverride(const std::vector<uint16_t>&
 }
 
 void VTableSetUp::ApplyExplicitOverride(const std::vector<uint16_t>& implInterfaceOffsetIdxs, Int32ToUin16Map& explicitImplToken2Slots,
-                                        const Il2CppType* declaringType, const Il2CppMethodDefinition* decalringMethod, const Il2CppType* implType,
-                                        const Il2CppMethodDefinition* implMethod)
+                                        const Il2CppType* declaringType, Il2CppMetadataMethodDefinitionHandle decalringMethodHandle, const Il2CppType* implType,
+                                        Il2CppMetadataMethodDefinitionHandle implMethodHandle)
 {
-    const char* name1 = il2cpp::vm::GlobalMetadata::GetStringFromIndex(decalringMethod->nameIndex);
+    HYBRIDCLR_DECODE_METHOD_DEFINITION_FROM_HANDLE(decalringMethodDef, decalringMethodHandle);
+    const char* name1 = interop::Il2CppApi::GetCStringFromIndex(decalringMethodDef->nameIndex);
+    HYBRIDCLR_DECODE_METHOD_DEFINITION_FROM_HANDLE(implMethodDef, implMethodHandle);
     for (uint16_t interfaceIdx : implInterfaceOffsetIdxs)
     {
         RawInterfaceOffsetInfo& rioi = _interfaceOffsetInfos[interfaceIdx];
@@ -565,20 +598,21 @@ void VTableSetUp::ApplyExplicitOverride(const std::vector<uint16_t>& implInterfa
         for (uint16_t idx = 0, end = (uint16_t)rioi.tree->_virtualMethods.size(); idx < end; idx++)
         {
             GenericClassMethod& rvm = rioi.tree->_virtualMethods[idx];
-            const char* name2 = il2cpp::vm::GlobalMetadata::GetStringFromIndex(rvm.method->nameIndex);
+            HYBRIDCLR_DECODE_METHOD_DEFINITION_FROM_HANDLE(rvmMethodDef, rvm.method);
+            const char* name2 = interop::Il2CppApi::GetCStringFromIndex(rvmMethodDef->nameIndex);
             if (std::strcmp(name1, name2))
             {
                 continue;
             }
-            if (IsOverrideMethodIgnoreName(declaringType, decalringMethod, rvm.type, rvm.method))
+            if (MemberResolve::IsOverrideMethodIgnoreName(declaringType, *decalringMethodDef, rvm.type, *rvmMethodDef))
             {
                 uint16_t slot = (uint16_t)(idx + rioi.offset);
                 VirtualMethodImpl& ivmi = _methodImpls[slot];
                 _explicitImplSlots.insert(slot);
-                explicitImplToken2Slots.insert({implMethod->token, slot});
+                explicitImplToken2Slots.insert({implMethodDef->token, slot});
                 ivmi.type = implType;
-                ivmi.method = implMethod;
-                // ivmi.name = il2cpp::vm::GlobalMetadata::GetStringFromIndex(implMethod->nameIndex);
+                ivmi.method = implMethodHandle;
+                // ivmi.name = interop::Il2CppApi::GetCStringFromIndex(implMethod->nameIndex);
                 return;
             }
         }
@@ -589,59 +623,63 @@ void VTableSetUp::ApplyExplicitOverride(const std::vector<uint16_t>& implInterfa
         for (int idx = (int)containerTs->_virtualMethods.size() - 1; idx >= 0; idx--)
         {
             const GenericClassMethod& rvm = containerTs->_virtualMethods[idx];
-            const char* name2 = il2cpp::vm::GlobalMetadata::GetStringFromIndex(rvm.method->nameIndex);
+            HYBRIDCLR_DECODE_METHOD_DEFINITION_FROM_HANDLE(rvmMethodDef, rvm.method);
+            const char* name2 = interop::Il2CppApi::GetCStringFromIndex(rvmMethodDef->nameIndex);
             if (std::strcmp(name1, name2) != 0)
             {
                 continue;
             }
-            if (IsOverrideMethodIgnoreName(declaringType, decalringMethod, rvm.type, rvm.method))
+            if (MemberResolve::IsOverrideMethodIgnoreName(declaringType, *decalringMethodDef, rvm.type, *rvmMethodDef))
             {
-                VirtualMethodImpl& ivmi = _methodImpls[rvm.method->slot];
-                _explicitImplSlots.insert(rvm.method->slot);
-                explicitImplToken2Slots.insert({implMethod->token, rvm.method->slot});
+                VirtualMethodImpl& ivmi = _methodImpls[rvmMethodDef->slot];
+                _explicitImplSlots.insert(rvmMethodDef->slot);
+                explicitImplToken2Slots.insert({implMethodDef->token, rvmMethodDef->slot});
                 ivmi.type = implType;
-                ivmi.method = implMethod;
-                // ivmi.name = il2cpp::vm::GlobalMetadata::GetStringFromIndex(implMethod->nameIndex);
+                ivmi.method = implMethodHandle;
+                // ivmi.name = interop::Il2CppApi::GetCStringFromIndex(implMethod->nameIndex);
                 return;
             }
         }
     }
-    const Il2CppTypeDefinition* typeDefinition = GetUnderlyingTypeDefinition(declaringType);
+    Il2CppMetadataTypeHandle typeHandle = MetadataUtil::GetUnderlyingTypeHandle(declaringType);
+    HYBRIDCLR_DECODE_TYPE_DEFINITION_FROM_HANDLE(typeDef, typeHandle);
 
     TEMP_FORMAT(errMsg, "VTableSetUp fail. explicit implemented method: %s::%s::%s can't be find in parent or any interface.",
-                il2cpp::vm::GlobalMetadata::GetStringFromIndex(typeDefinition->namespaceIndex),
-                il2cpp::vm::GlobalMetadata::GetStringFromIndex(typeDefinition->nameIndex), name1);
+                interop::Il2CppApi::GetCStringFromIndex(typeDef->namespaceIndex), interop::Il2CppApi::GetCStringFromIndex(typeDef->nameIndex), name1);
     il2cpp::vm::Exception::Raise(il2cpp::vm::Exception::GetExecutionEngineException(errMsg));
 }
 
 void VTableSetUp::ApplyTypeExplicitImpls(const Il2CppType* type, const VTableSetUp* tree, const std::vector<uint16_t>& implInterfaceOffsetIdxs,
                                          Int32ToUin16Map& explicitImplToken2Slots)
 {
-    const Il2CppTypeDefinition* typeDef = GetUnderlyingTypeDefinition(type);
-    if (IsInterpreterType(typeDef))
+    Il2CppMetadataTypeHandle typeHandle = MetadataUtil::GetUnderlyingTypeHandle(type);
+    HYBRIDCLR_DECODE_TYPE_DEFINITION_FROM_HANDLE(typeDef, typeHandle);
+    if (MetadataUtil::IsInterpreterType(typeDef))
     {
-        const il2cpp::utils::dynamic_array<MethodImpl> explicitImpls = MetadataModule::GetImage(typeDef)->GetTypeMethodImplByTypeDefinition(typeDef);
+        const il2cpp::utils::dynamic_array<MethodImpl> explicitImpls = InterpreterImage::GetImage(typeHandle)->GetTypeMethodImplByTypeDefinition(typeHandle);
         if (type->type != IL2CPP_TYPE_GENERICINST)
         {
             for (const MethodImpl& mi : explicitImpls)
             {
-                ApplyExplicitOverride(implInterfaceOffsetIdxs, explicitImplToken2Slots, mi.declaration.containerType, mi.declaration.methodDef,
-                                      mi.body.containerType, mi.body.methodDef);
+                ApplyExplicitOverride(implInterfaceOffsetIdxs, explicitImplToken2Slots, mi.declaration.containerType, mi.declaration.methodHandle,
+                                      mi.body.containerType, mi.body.methodHandle);
             }
         }
         else
         {
             const Il2CppGenericClass* genericClass = type->data.generic_class;
+            Il2CppGenericContext gc = { MetadataUtil::GetGenericClassInst(genericClass), nullptr };
             for (const MethodImpl& mi : explicitImpls)
             {
                 const Il2CppType* containerType =
-                    il2cpp::metadata::GenericMetadata::InflateIfNeeded(mi.declaration.containerType, &genericClass->context, true);
+                    il2cpp::metadata::GenericMetadata::InflateIfNeeded(mi.declaration.containerType, &gc, true);
                 const Il2CppType* implType = TryInflateIfNeed(type, type->data.generic_class->type, mi.body.containerType);
-                ApplyExplicitOverride(implInterfaceOffsetIdxs, explicitImplToken2Slots, containerType, mi.declaration.methodDef, implType, mi.body.methodDef);
+                ApplyExplicitOverride(implInterfaceOffsetIdxs, explicitImplToken2Slots, containerType, mi.declaration.methodHandle, implType,
+                                      mi.body.methodHandle);
             }
         }
     }
-    else if (IsInterface(typeDef->flags))
+    else if (MetadataUtil::IsInterface(typeDef->flags))
     {
         // we only need process explicit impls in interface.
         // il2cpp doesn't provider any ways to get explicit impls in class.
@@ -649,8 +687,9 @@ void VTableSetUp::ApplyTypeExplicitImpls(const Il2CppType* type, const VTableSet
         for (const GenericClassMethod& gcm : tree->_virtualMethods)
         {
             // only try to find explicit impls in private methods
-            uint32_t flags = gcm.method->flags;
-            if (!IsPrivateMethod(flags) || IsAbstractMethod(flags))
+            HYBRIDCLR_DECODE_METHOD_DEFINITION_FROM_HANDLE(gcmMethodDef, gcm.method);
+            uint32_t flags = gcmMethodDef->flags;
+            if (!MetadataUtil::IsPrivateMethod(flags) || MetadataUtil::IsAbstractMethod(flags))
             {
                 continue;
             }
@@ -681,27 +720,28 @@ void VTableSetUp::ComputeOverrideParentVirtualMethod(uint16_t& curOffset, const 
     for (auto& vm : _virtualMethods)
     {
         IL2CPP_ASSERT(vm.type == _type);
-        uint16_t mflags = vm.method->flags;
-        if (hybridclr::metadata::IsNewSlot(mflags))
+        Il2CppMethodDefinition& vmMethodDef = *const_cast<Il2CppMethodDefinition*>(interop::MetadataCompat::GetInterpreterMethodDefinitionFromMethodHandle(vm.method));
+        uint16_t mflags = vmMethodDef.flags;
+        if (MetadataUtil::IsNewSlot(mflags))
         {
             uint16_t overrideSlotIdx = kInvalidIl2CppMethodSlot;
-            if (IsSealed(mflags))
+            if (MetadataUtil::IsSealed(mflags))
             {
                 overrideSlotIdx = FindExplicitOverrideInterfaceSlot(vm, explicitImplToken2Slots);
-                if (overrideSlotIdx == kInvalidIl2CppMethodSlot && IsPublicMethod(mflags))
+                if (overrideSlotIdx == kInvalidIl2CppMethodSlot && MetadataUtil::IsPublicMethod(mflags))
                 {
                     overrideSlotIdx = FindDefaultOverrideExplicitInterfaceSlot(vm, _explicitImplSlots, implInterfaceOffsetIdxs);
                 }
             }
             if (overrideSlotIdx != kInvalidIl2CppMethodSlot)
             {
-                const_cast<Il2CppMethodDefinition*>(vm.method)->slot = overrideSlotIdx;
+                vmMethodDef.slot = overrideSlotIdx;
             }
             else
             {
                 _methodImpls.push_back({vm.method, _type, curOffset /*, vm.name*/});
-                IL2CPP_ASSERT(vm.method->slot == kInvalidIl2CppMethodSlot || vm.method->slot == curOffset);
-                const_cast<Il2CppMethodDefinition*>(vm.method)->slot = curOffset;
+                IL2CPP_ASSERT(vmMethodDef.slot == kInvalidIl2CppMethodSlot || vmMethodDef.slot == curOffset);
+                vmMethodDef.slot = curOffset;
                 ++curOffset;
             }
         }
@@ -712,16 +752,17 @@ void VTableSetUp::ComputeOverrideParentVirtualMethod(uint16_t& curOffset, const 
             const GenericClassMethod* overrideParentMethod = _parent->FindImplMethod(_type, vm.method);
             if (overrideParentMethod)
             {
-                IL2CPP_ASSERT(overrideParentMethod->method->slot != kInvalidIl2CppMethodSlot);
-                const_cast<Il2CppMethodDefinition*>(vm.method)->slot = overrideParentMethod->method->slot;
+                HYBRIDCLR_DECODE_METHOD_DEFINITION_FROM_HANDLE(overrideParentMethodDef, overrideParentMethod->method);
+                IL2CPP_ASSERT(overrideParentMethodDef->slot != kInvalidIl2CppMethodSlot);
+                vmMethodDef.slot = overrideParentMethodDef->slot;
                 ApplyOverrideMethod(overrideParentMethod, vm.method, startOffset);
             }
             else
             {
-                IL2CPP_ASSERT(metadata::IsPrivateMethod(mflags));
+                IL2CPP_ASSERT(metadata::MetadataUtil::IsPrivateMethod(mflags));
                 _methodImpls.push_back({vm.method, _type, curOffset /*, vm.name*/});
-                IL2CPP_ASSERT(vm.method->slot == kInvalidIl2CppMethodSlot || vm.method->slot == curOffset);
-                const_cast<Il2CppMethodDefinition*>(vm.method)->slot = curOffset;
+                IL2CPP_ASSERT(vmMethodDef.slot == kInvalidIl2CppMethodSlot || vmMethodDef.slot == curOffset);
+                vmMethodDef.slot = curOffset;
                 ++curOffset;
             }
         }
@@ -744,9 +785,10 @@ void VTableSetUp::ComputeInterfaceOverrideByParentVirtualMethod(const std::vecto
             }
             // check interface method is override by self virtual method
             VirtualMethodImpl& vmi = _methodImpls[slotIdx];
-            const Il2CppMethodDefinition* declMethod = interfaceVirtualMethods[idx].method;
+            Il2CppMetadataMethodDefinitionHandle declMethodHandle = interfaceVirtualMethods[idx].method;
+            HYBRIDCLR_DECODE_METHOD_DEFINITION_FROM_HANDLE(declMethodDef, declMethodHandle);
             // find implement method in self virtual methods
-            const GenericClassMethod* implMethod = FindPublicImplMethodForInterface(declContainerType, declMethod, false);
+            const GenericClassMethod* implMethod = FindPublicImplMethodForInterface(declContainerType, declMethodHandle, false);
             if (implMethod)
             {
                 // the implementation of interface method override in mono and il2cpp is different with coreclr.
@@ -754,7 +796,8 @@ void VTableSetUp::ComputeInterfaceOverrideByParentVirtualMethod(const std::vecto
                 // in mono and il2cpp, only new-slot virtual methods override explicit interface method
 #if !HYBRIDCLR_USE_CORECLR_OVERRIDE_EXPLICIT_IMPL
                 bool isExplicitImplInParent = _parent && _parent->isExplicitImplInterfaceSlotHierarchy(slotIdx);
-                if (!isExplicitImplInParent || IsNewSlot(implMethod->method->flags))
+                HYBRIDCLR_DECODE_METHOD_DEFINITION_FROM_HANDLE(implMethodDef, implMethod->method);
+                if (!isExplicitImplInParent || MetadataUtil::IsNewSlot(implMethodDef->flags))
 #endif
                 {
                     vmi.type = implMethod->type;
@@ -769,19 +812,19 @@ void VTableSetUp::ComputeInterfaceOverrideByParentVirtualMethod(const std::vecto
             }
             if (_parent)
             {
-                implMethod = _parent->FindPublicImplMethodForInterface(declContainerType, declMethod, true);
+                implMethod = _parent->FindPublicImplMethodForInterface(declContainerType, declMethodHandle, true);
             }
             // try find implement method in parent virtual methods
             if (!implMethod)
             {
-                if (!IsAbstractMethod(declMethod->flags))
+                if (!MetadataUtil::IsAbstractMethod(declMethodDef->flags))
                 {
                     // if interface method is not abstract, then we can use default implement method in interface
                     vmi.type = declContainerType;
-                    vmi.method = declMethod;
+                    vmi.method = declMethodHandle;
                     continue;
                 }
-                RaiseParentOverridedMethodNotFindException(this->_type, il2cpp::vm::GlobalMetadata::GetStringFromIndex(declMethod->nameIndex));
+                RaiseParentOverridedMethodNotFindException(this->_type, interop::Il2CppApi::GetCStringFromIndex(declMethodDef->nameIndex));
             }
             vmi.type = implMethod->type;
             vmi.method = implMethod->method;

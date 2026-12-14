@@ -20,6 +20,8 @@
 
 #include "Image.h"
 
+#include "il2cpp-metadata.h"
+#include "vm/Class.h"
 #include "vm/ClassInlines.h"
 #include "vm/Image.h"
 #include "vm/GlobalMetadata.h"
@@ -37,11 +39,19 @@
 #include "icalls/mscorlib/System/Type.h"
 #include "utils/StringUtils.h"
 
+#include "TokenUtil.h"
+#include "MetadataIndex.h"
 #include "MetadataUtil.h"
+#include "MemberResolve.h"
 #include "BlobReader.h"
 #include "MetadataPool.h"
+#include "../utils/ByteOrder.h"
+#include "../utils/ExceptionUtil.h"
+#include "../interop/MetadataCompat.h"
 
 //!!!{{INCLUDE_RAW_IMAGE_HEADERS
+#include "PeImageLoader.h"
+#include "CliMetaImage.h"
 
 //!!!}}INCLUDE_RAW_IMAGE_HEADERS
 
@@ -52,7 +62,9 @@ namespace metadata
 LoadImageErrorCode Image::InitRawImage(const void* imageData, size_t length)
 {
     //!!!{{INIT_RAW_IMAGE
-    _rawImage = new RawImage();
+    (void)imageData;
+    (void)length;
+    _rawImage = new CliMetaImage();
     return LoadImageErrorCode::OK;
 
     //!!!}}INIT_RAW_IMAGE
@@ -110,24 +122,26 @@ bool Image::IsThreadStaticCtorToken(TableType tableType, uint32_t rowIndex)
         return false;
     }
     TbMemberRef data = _rawImage->ReadMemberRef(rowIndex);
-    TableType parentTableType = DecodeMemberRefParentType(data.classIdx);
+    TableType parentTableType = TokenUtil::DecodeMemberRefParentType(data.classIdx);
     if (parentTableType != TableType::TYPEREF)
     {
         return false;
     }
-    const Il2CppType* type = ReadTypeFromTypeRef(DecodeMemberRefParentRowIndex(data.classIdx));
-    const Il2CppTypeDefinition* typeDef = GetUnderlyingTypeDefinition(type);
-    const char* strNamespace = il2cpp::vm::GlobalMetadata::GetStringFromIndex(typeDef->namespaceIndex);
+    const Il2CppType* type = ReadTypeFromTypeRef(TokenUtil::DecodeMemberRefParentRowIndex(data.classIdx));
+    Il2CppMetadataTypeHandle typeHandle = type->data.typeHandle;
+    HYBRIDCLR_DECODE_TYPE_DEFINITION_FROM_HANDLE(typeDef, typeHandle);
+    const char* strNamespace = interop::Il2CppApi::GetCStringFromIndex(typeDef->namespaceIndex);
     if (std::strcmp(strNamespace, "System"))
     {
         return false;
     }
-    const char* strName = il2cpp::vm::GlobalMetadata::GetStringFromIndex(typeDef->nameIndex);
+    const char* strName = interop::Il2CppApi::GetCStringFromIndex(typeDef->nameIndex);
     return std::strcmp(strName, "ThreadStaticAttribute") == 0;
 }
 
-void Image::ReadMemberRefParentFromToken(const Il2CppGenericContainer* klassGenericContainer, const Il2CppGenericContainer* methodGenericContainer,
-                                         TableType tableType, uint32_t rowIndex, ResolveMemberRefParent& ret)
+void Image::ReadMemberRefParentFromToken(Il2CppMetadataGenericContainerHandle klassGenericContainer,
+                                         Il2CppMetadataGenericContainerHandle methodGenericContainer, TableType tableType, uint32_t rowIndex,
+                                         ResolveMemberRefParent& ret)
 {
     ret.parentType = tableType;
     switch (tableType)
@@ -139,17 +153,17 @@ void Image::ReadMemberRefParentFromToken(const Il2CppGenericContainer* klassGene
         ret.type = ReadTypeFromTypeDef(rowIndex);
         break;
     case hybridclr::metadata::TableType::METHOD:
-        RaiseNotSupportedException("ReadMemberRefParentFromToken. from METHOD");
+        utils::ExceptionUtil::RaiseNotSupportedException("ReadMemberRefParentFromToken. from METHOD");
         break;
     case hybridclr::metadata::TableType::MODULEREF:
-        RaiseNotSupportedException("ReadMemberRefParentFromToken. from MODULEREF");
+        utils::ExceptionUtil::RaiseNotSupportedException("ReadMemberRefParentFromToken. from MODULEREF");
         break;
     case hybridclr::metadata::TableType::TYPESPEC:
         ret.type = ReadTypeFromTypeSpec(klassGenericContainer, methodGenericContainer, rowIndex);
         break;
     default:
     {
-        RaiseExecutionEngineException("ReadMemberRefParentFromToken. invalid table type");
+        utils::ExceptionUtil::RaiseExecutionEngineException("ReadMemberRefParentFromToken. invalid table type");
         break;
     }
     }
@@ -157,11 +171,10 @@ void Image::ReadMemberRefParentFromToken(const Il2CppGenericContainer* klassGene
 
 #pragma region type
 
-const Il2CppType* Image::ReadArrayType(BlobReader& reader, const Il2CppGenericContainer* klassGenericContainer,
-                                       const Il2CppGenericContainer* methodGenericContainer)
+const Il2CppType* Image::ReadArrayType(BlobReader& reader, Il2CppMetadataGenericContainerHandle klassGenericContainer,
+                                       Il2CppMetadataGenericContainerHandle methodGenericContainer)
 {
     Il2CppType* arrType = MetadataMallocT<Il2CppType>();
-    ;
     arrType->type = IL2CPP_TYPE_ARRAY;
     Il2CppArrayType& type = *MetadataMallocT<Il2CppArrayType>();
     arrType->data.array = &type;
@@ -198,8 +211,8 @@ const Il2CppType* Image::ReadArrayType(BlobReader& reader, const Il2CppGenericCo
     return arrType;
 }
 
-const Il2CppGenericClass* Image::ReadGenericClass(BlobReader& reader, const Il2CppGenericContainer* klassGenericContainer,
-                                                  const Il2CppGenericContainer* methodGenericContainer)
+const Il2CppGenericClass* Image::ReadGenericClass(BlobReader& reader, Il2CppMetadataGenericContainerHandle klassGenericContainer,
+                                                  Il2CppMetadataGenericContainerHandle methodGenericContainer)
 {
     const Il2CppType* genericBase = ReadType(reader, klassGenericContainer, methodGenericContainer);
     IL2CPP_ASSERT(genericBase->type == IL2CPP_TYPE_CLASS || genericBase->type == IL2CPP_TYPE_VALUETYPE);
@@ -217,7 +230,8 @@ const Il2CppGenericClass* Image::ReadGenericClass(BlobReader& reader, const Il2C
     return il2cpp::metadata::GenericMetadata::GetGenericClass(genericBase, genericInst);
 }
 
-const Il2CppType* Image::ReadType(BlobReader& reader, const Il2CppGenericContainer* klassGenericContainer, const Il2CppGenericContainer* methodGenericContainer)
+const Il2CppType* Image::ReadType(BlobReader& reader, Il2CppMetadataGenericContainerHandle klassGenericContainer,
+                                  Il2CppMetadataGenericContainerHandle methodGenericContainer)
 {
     Il2CppType type = {};
     const Il2CppType* underlyingType = nullptr;
@@ -244,7 +258,7 @@ readAgain:
     case IL2CPP_TYPE_I:
     case IL2CPP_TYPE_U:
     {
-        SET_IL2CPPTYPE_VALUE_TYPE(type, 1);
+        type.valuetype = 1;
         break;
     }
     case IL2CPP_TYPE_STRING:
@@ -253,9 +267,9 @@ readAgain:
     }
     case IL2CPP_TYPE_PTR:
     {
-        // SET_IL2CPPTYPE_VALUE_TYPE(type, 1);
+        // Il2CppCompat::SetIl2CppTypeValueType(type, 1);
         type.data.type = ReadType(reader, klassGenericContainer, methodGenericContainer);
-        // SET_IL2CPPTYPE_VALUE_TYPE(type, 1);
+        // Il2CppCompat::SetIl2CppTypeValueType(type, 1);
         break;
     }
     case IL2CPP_TYPE_BYREF:
@@ -269,8 +283,8 @@ readAgain:
     case IL2CPP_TYPE_CLASS:
     {
         uint32_t codedIndex = reader.ReadCompressedUint32(); // 低2位为type, 高位为index
-        underlyingType = ReadTypeFromToken(klassGenericContainer, methodGenericContainer, DecodeTypeDefOrRefOrSpecCodedIndexTableType(codedIndex),
-                                           DecodeTypeDefOrRefOrSpecCodedIndexRowIndex(codedIndex));
+        underlyingType = ReadTypeFromToken(klassGenericContainer, methodGenericContainer, TokenUtil::DecodeTypeDefOrRefOrSpecCodedIndexTableType(codedIndex),
+                                           TokenUtil::DecodeTypeDefOrRefOrSpecCodedIndexRowIndex(codedIndex));
         break;
     }
     case IL2CPP_TYPE_ARRAY:
@@ -282,7 +296,7 @@ readAgain:
     {
         const Il2CppGenericClass* genericClass = ReadGenericClass(reader, klassGenericContainer, methodGenericContainer);
         type.data.generic_class = const_cast<Il2CppGenericClass*>(genericClass);
-        COPY_IL2CPPTYPE_VALUE_TYPE_FLAG(type, *genericClass->type);
+        type.valuetype = genericClass->type->valuetype;
         break;
     }
     case IL2CPP_TYPE_FNPTR:
@@ -309,11 +323,11 @@ readAgain:
     }
     case IL2CPP_TYPE_VAR:
     {
-        IL2CPP_ASSERT(!klassGenericContainer || !klassGenericContainer->is_method);
+        // IL2CPP_ASSERT(!klassGenericContainer || !klassGenericContainer->is_method);
         uint32_t number = reader.ReadCompressedUint32();
         if (klassGenericContainer)
         {
-            // IL2CPP_ASSERT(hybridclr::metadata::IsInterpreterIndex(klassGenericContainer->ownerIndex));
+            // IL2CPP_ASSERT(hybridclr::metadata::MetadataIndex::IsInterpreterIndex(klassGenericContainer->ownerIndex));
             type.data.genericParameterHandle =
                 il2cpp::vm::GlobalMetadata::GetGenericParameterFromIndex((Il2CppMetadataGenericContainerHandle)klassGenericContainer, number);
         }
@@ -322,12 +336,12 @@ readAgain:
             type.data.__genericParameterIndex = number;
         }
         /*Il2CppGenericParameter* gp = (Il2CppGenericParameter*)type.data.genericParameterHandle;
-        IL2CPP_ASSERT(hybridclr::metadata::IsInterpreterIndex(gp->ownerIndex));*/
+        IL2CPP_ASSERT(hybridclr::metadata::MetadataIndex::IsInterpreterIndex(gp->ownerIndex));*/
         break;
     }
     case IL2CPP_TYPE_MVAR:
     {
-        IL2CPP_ASSERT(!methodGenericContainer || methodGenericContainer->is_method);
+        // IL2CPP_ASSERT(!methodGenericContainer || methodGenericContainer->is_method);
         uint32_t number = reader.ReadCompressedUint32();
         if (methodGenericContainer)
         {
@@ -345,16 +359,16 @@ readAgain:
     {
         ++type.num_mods;
         uint32_t encodeToken = reader.ReadCompressedUint32();
-        const Il2CppType* modType = ReadTypeFromToken(nullptr, nullptr, DecodeTypeDefOrRefOrSpecCodedIndexTableType(encodeToken),
-                                                      DecodeTypeDefOrRefOrSpecCodedIndexRowIndex(encodeToken));
+        const Il2CppType* modType = ReadTypeFromToken(nullptr, nullptr, TokenUtil::DecodeTypeDefOrRefOrSpecCodedIndexTableType(encodeToken),
+                                                      TokenUtil::DecodeTypeDefOrRefOrSpecCodedIndexRowIndex(encodeToken));
         if (modType->type != IL2CPP_TYPE_CLASS && modType->type != IL2CPP_TYPE_VALUETYPE)
         {
             goto readAgain;
         }
         IL2CPP_ASSERT(modType->data.typeHandle);
-        const Il2CppTypeDefinition* modTypeDef = (const Il2CppTypeDefinition*)modType->data.typeHandle;
-        const char* modTypeName = il2cpp::vm::GlobalMetadata::GetStringFromIndex(modTypeDef->nameIndex);
-        const char* modTypeNamespace = il2cpp::vm::GlobalMetadata::GetStringFromIndex(modTypeDef->namespaceIndex);
+        HYBRIDCLR_DECODE_TYPE_DEFINITION_FROM_HANDLE(modTypeDef, modType->data.typeHandle);
+        const char* modTypeName = interop::Il2CppApi::GetCStringFromIndex(modTypeDef->nameIndex);
+        const char* modTypeNamespace = interop::Il2CppApi::GetCStringFromIndex(modTypeDef->namespaceIndex);
         if (std::strcmp(modTypeNamespace, "System.Runtime.InteropServices") == 0)
         {
             if (std::strcmp(modTypeName, "InAttribute") == 0)
@@ -380,12 +394,12 @@ readAgain:
     }
     case IL2CPP_TYPE_INTERNAL:
     {
-        RaiseNotSupportedException("Image::ReadType IL2CPP_TYPE_INTERNAL");
+        utils::ExceptionUtil::RaiseNotSupportedException("Image::ReadType IL2CPP_TYPE_INTERNAL");
         break;
     }
     case IL2CPP_TYPE_MODIFIER:
     {
-        RaiseNotSupportedException("Image::ReadType IL2CPP_TYPE_MODIFIER");
+        utils::ExceptionUtil::RaiseNotSupportedException("Image::ReadType IL2CPP_TYPE_MODIFIER");
         break;
     }
     case IL2CPP_TYPE_SENTINEL:
@@ -399,7 +413,7 @@ readAgain:
     }
     default:
     {
-        RaiseBadImageException("Image::ReadType invalid type");
+        utils::ExceptionUtil::RaiseBadImageFormatException("Image::ReadType invalid type");
         break;
     }
     }
@@ -407,11 +421,11 @@ readAgain:
     {
         type.type = underlyingType->type;
         type.data = underlyingType->data;
-        COPY_IL2CPPTYPE_VALUE_TYPE_FLAG(type, *underlyingType);
+        type.valuetype = underlyingType->valuetype;
     }
     if (type.byref)
     {
-        SET_IL2CPPTYPE_VALUE_TYPE(type, 0);
+        type.valuetype = 0;
     }
     return MetadataPool::GetPooledIl2CppType(type);
 }
@@ -420,7 +434,7 @@ const Il2CppType* Image::ReadTypeFromResolutionScope(uint32_t scope, uint32_t ty
 {
     TableType tokenType;
     uint32_t rawIndex;
-    DecodeResolutionScopeCodedIndex(scope, tokenType, rawIndex);
+    TokenUtil::DecodeResolutionScopeCodedIndex(scope, tokenType, rawIndex);
     switch (tokenType)
     {
     case TableType::MODULE:
@@ -429,7 +443,7 @@ const Il2CppType* Image::ReadTypeFromResolutionScope(uint32_t scope, uint32_t ty
     }
     case TableType::MODULEREF:
     {
-        RaiseNotSupportedException("Image::ReadTypeFromResolutionScope not support ResolutionScore.MODULEREF");
+        utils::ExceptionUtil::RaiseNotSupportedException("Image::ReadTypeFromResolutionScope not support ResolutionScore.MODULEREF");
         break;
     }
     case TableType::ASSEMBLYREF:
@@ -448,27 +462,27 @@ const Il2CppType* Image::ReadTypeFromResolutionScope(uint32_t scope, uint32_t ty
         if (!enclosingTypeDef)
         {
             TEMP_FORMAT(errMsg, "Image::ReadTypeFromResolutionScope ReadTypeFromResolutionScope.TYPEREF enclosingType:%s", name);
-            RaiseExecutionEngineException(errMsg);
+            utils::ExceptionUtil::RaiseExecutionEngineException(errMsg);
         }
-        for (const Il2CppTypeDefinition* nextTypeDef;
-             (nextTypeDef = (const Il2CppTypeDefinition*)il2cpp::vm::GlobalMetadata::GetNestedTypes(enclosingTypeDef, &iter));)
+        for (Il2CppMetadataTypeHandle nextTypeDefHandle; (nextTypeDefHandle = interop::Il2CppApi::GetNestedTypes(enclosingTypeDef, &iter));)
         {
-            const char* nestedTypeName = il2cpp::vm::GlobalMetadata::GetStringFromIndex(nextTypeDef->nameIndex);
+            HYBRIDCLR_DECODE_TYPE_DEFINITION_FROM_HANDLE(nextTypeDef, nextTypeDefHandle);
+            const char* nestedTypeName = interop::Il2CppApi::GetCStringFromIndex(nextTypeDef->nameIndex);
             IL2CPP_ASSERT(nestedTypeName);
             if (!std::strcmp(name, nestedTypeName))
             {
-                return GetIl2CppTypeFromTypeDefinition(nextTypeDef);
+                return metadata::MetadataUtil::GetIl2CppTypeFromTypeHandle(nextTypeDefHandle);
             }
         }
 
-        std::string enclosingTypeName = GetKlassCStringFullName(enClosingType);
+        std::string enclosingTypeName = utils::StringUtil::GetKlassCStringFullName(enClosingType);
         TEMP_FORMAT(errMsg, "Image::ReadTypeFromResolutionScope ReadTypeFromResolutionScope.TYPEREF fail. type:%s.%s", enclosingTypeName.c_str(), name);
-        RaiseExecutionEngineException(errMsg);
+        utils::ExceptionUtil::RaiseExecutionEngineException(errMsg);
         break;
     }
     default:
     {
-        RaiseBadImageException("Image::ReadTypeFromResolutionScope invaild TableType");
+        utils::ExceptionUtil::RaiseBadImageFormatException("Image::ReadTypeFromResolutionScope invaild TableType");
         break;
     }
     }
@@ -486,16 +500,16 @@ const Il2CppType* Image::ReadTypeFromTypeRef(uint32_t rowIndex)
     return ReadTypeFromResolutionScope(r.resolutionScope, r.typeNamespace, r.typeName);
 }
 
-const Il2CppType* Image::ReadTypeFromTypeSpec(const Il2CppGenericContainer* klassGenericContainer, const Il2CppGenericContainer* methodGenericContainer,
-                                              uint32_t rowIndex)
+const Il2CppType* Image::ReadTypeFromTypeSpec(Il2CppMetadataGenericContainerHandle klassGenericContainer,
+                                              Il2CppMetadataGenericContainerHandle methodGenericContainer, uint32_t rowIndex)
 {
     TbTypeSpec r = _rawImage->ReadTypeSpec(rowIndex);
     BlobReader reader = _rawImage->GetBlobReaderByRawIndex(r.signature);
     return ReadType(reader, klassGenericContainer, methodGenericContainer);
 }
 
-const Il2CppType* Image::ReadTypeFromMemberRefParent(const Il2CppGenericContainer* klassGenericContainer, const Il2CppGenericContainer* methodGenericContainer,
-                                                     TableType tableType, uint32_t rowIndex)
+const Il2CppType* Image::ReadTypeFromMemberRefParent(Il2CppMetadataGenericContainerHandle klassGenericContainer,
+                                                     Il2CppMetadataGenericContainerHandle methodGenericContainer, TableType tableType, uint32_t rowIndex)
 {
     ResolveMemberRefParent mrp = {};
     ReadMemberRefParentFromToken(klassGenericContainer, methodGenericContainer, tableType, rowIndex, mrp);
@@ -503,8 +517,8 @@ const Il2CppType* Image::ReadTypeFromMemberRefParent(const Il2CppGenericContaine
     return mrp.type;
 }
 
-const Il2CppType* Image::ReadTypeFromToken(const Il2CppGenericContainer* klassGenericContainer, const Il2CppGenericContainer* methodGenericContainer,
-                                           TableType tableType, uint32_t rowIndex)
+const Il2CppType* Image::ReadTypeFromToken(Il2CppMetadataGenericContainerHandle klassGenericContainer,
+                                           Il2CppMetadataGenericContainerHandle methodGenericContainer, TableType tableType, uint32_t rowIndex)
 {
     switch (tableType)
     {
@@ -522,7 +536,7 @@ const Il2CppType* Image::ReadTypeFromToken(const Il2CppGenericContainer* klassGe
     }
     default:
     {
-        RaiseBadImageException("Image::ReadTypeFromToken invalid TableType");
+        utils::ExceptionUtil::RaiseBadImageFormatException("Image::ReadTypeFromToken invalid TableType");
         return nullptr;
     }
     }
@@ -530,11 +544,11 @@ const Il2CppType* Image::ReadTypeFromToken(const Il2CppGenericContainer* klassGe
 
 #pragma endregion
 
-void Image::ReadFieldRefSig(BlobReader& reader, const Il2CppGenericContainer* klassGenericContainer, FieldRefSig& field)
+void Image::ReadFieldRefSig(BlobReader& reader, Il2CppMetadataGenericContainerHandle klassGenericContainer, FieldRefSig& field)
 {
     field = {};
     uint8_t rawSigType = reader.ReadByte();
-    SigType sigType = DecodeSigType(rawSigType);
+    SigType sigType = TokenUtil::DecodeSigType(rawSigType);
     IL2CPP_ASSERT(sigType == SigType::FIELD);
     field.type = ReadType(reader, klassGenericContainer, nullptr);
 }
@@ -566,11 +580,11 @@ void Image::ReadMethodRefSig(BlobReader& reader, MethodRefSig& method)
     }
 }
 
-void Image::ReadMemberRefSig(const Il2CppGenericContainer* klassGenericContainer, TbMemberRef& data, ResolveMemberRefSig& signature)
+void Image::ReadMemberRefSig(Il2CppMetadataGenericContainerHandle klassGenericContainer, TbMemberRef& data, ResolveMemberRefSig& signature)
 {
     BlobReader reader = _rawImage->GetBlobReaderByRawIndex(data.signature);
     uint8_t rawSigFlags = reader.PeekByte();
-    SigType sigType = DecodeSigType(rawSigFlags);
+    SigType sigType = TokenUtil::DecodeSigType(rawSigFlags);
     if (sigType == SigType::FIELD)
     {
         signature.memberType = TableType::FIELDPTR;
@@ -583,7 +597,7 @@ void Image::ReadMemberRefSig(const Il2CppGenericContainer* klassGenericContainer
     }
 }
 
-void Image::ReadMethodRefInfoFromToken(const Il2CppGenericContainer* klassGenericContainer, const Il2CppGenericContainer* methodGenericContainer,
+void Image::ReadMethodRefInfoFromToken(Il2CppMetadataGenericContainerHandle klassGenericContainer, Il2CppMetadataGenericContainerHandle methodGenericContainer,
                                        TableType tableType, uint32_t rowIndex, MethodRefInfo& ret)
 {
     IL2CPP_ASSERT(rowIndex > 0);
@@ -591,13 +605,15 @@ void Image::ReadMethodRefInfoFromToken(const Il2CppGenericContainer* klassGeneri
     {
     case TableType::METHOD:
     {
-        const Il2CppMethodDefinition* methodDef = GetMethodDefinitionFromRawIndex(rowIndex - 1);
-        const Il2CppTypeDefinition* typeDef = (const Il2CppTypeDefinition*)il2cpp::vm::GlobalMetadata::GetTypeHandleFromIndex(methodDef->declaringType);
-        const Il2CppType* type = il2cpp::vm::GlobalMetadata::GetIl2CppTypeFromIndex(typeDef->byvalTypeIndex);
+        Il2CppMetadataMethodDefinitionHandle methodHandle = GetMethodHandleFromRawIndex(rowIndex - 1);
+        IL2CPP_ASSERT(methodHandle);
+        HYBRIDCLR_DECODE_METHOD_DEFINITION_FROM_HANDLE(methodDef, methodHandle);
+        Il2CppMetadataTypeHandle declaringTypeHandle = interop::Il2CppApi::GetTypeHandleFromIndex(methodDef->declaringType);
+        HYBRIDCLR_DECODE_TYPE_DEFINITION_FROM_HANDLE(declaringTypeDef, declaringTypeHandle);
+        const Il2CppType* type = interop::Il2CppApi::GetIl2CppTypeFromIndex(declaringTypeDef->byvalTypeIndex);
         ret.containerType = type;
-        ret.methodDef = methodDef;
+        ret.methodHandle = methodHandle;
         IL2CPP_ASSERT(type);
-        IL2CPP_ASSERT(methodDef);
         break;
     }
     case TableType::MEMBERREF:
@@ -610,8 +626,8 @@ void Image::ReadMethodRefInfoFromToken(const Il2CppGenericContainer* klassGeneri
         TbMethodSpec methodSpec = _rawImage->ReadMethodSpec(rowIndex);
 
         ret.instantiation = ReadMethodSpecInstantiation(methodSpec.instantiation, klassGenericContainer, methodGenericContainer);
-        TableType methodTableType = DecodeMethodDefOrRefCodedIndexTableType(methodSpec.method);
-        uint32_t methodRowIndex = DecodeMethodDefOrRefCodedIndexRowIndex(methodSpec.method);
+        TableType methodTableType = TokenUtil::DecodeMethodDefOrRefCodedIndexTableType(methodSpec.method);
+        uint32_t methodRowIndex = TokenUtil::DecodeMethodDefOrRefCodedIndexRowIndex(methodSpec.method);
         switch (methodTableType)
         {
         case TableType::METHOD:
@@ -626,7 +642,7 @@ void Image::ReadMethodRefInfoFromToken(const Il2CppGenericContainer* klassGeneri
         }
         default:
         {
-            RaiseBadImageException("Image::ReadMethodRefInfoFromToken METHODSPEC invalid TableType");
+            utils::ExceptionUtil::RaiseBadImageFormatException("Image::ReadMethodRefInfoFromToken METHODSPEC invalid TableType");
             break;
         }
         }
@@ -634,35 +650,35 @@ void Image::ReadMethodRefInfoFromToken(const Il2CppGenericContainer* klassGeneri
     }
     default:
     {
-        RaiseBadImageException("Image::ReadMethodRefInfoFromToken invalid TableType");
+        utils::ExceptionUtil::RaiseBadImageFormatException("Image::ReadMethodRefInfoFromToken invalid TableType");
     }
     }
 }
 
-void Image::ReadResolveMemberRefFromMemberRef(const Il2CppGenericContainer* klassGenericContainer, const Il2CppGenericContainer* methodGenericContainer,
-                                              uint32_t rowIndex, ResolveMemberRef& ret)
+void Image::ReadResolveMemberRefFromMemberRef(Il2CppMetadataGenericContainerHandle klassGenericContainer,
+                                              Il2CppMetadataGenericContainerHandle methodGenericContainer, uint32_t rowIndex, ResolveMemberRef& ret)
 {
     TbMemberRef data = _rawImage->ReadMemberRef(rowIndex);
     ret.name = _rawImage->GetStringFromRawIndex(data.name);
-    ReadMemberRefParentFromToken(klassGenericContainer, methodGenericContainer, DecodeMemberRefParentType(data.classIdx),
-                                 DecodeMemberRefParentRowIndex(data.classIdx), ret.parent);
+    ReadMemberRefParentFromToken(klassGenericContainer, methodGenericContainer, TokenUtil::DecodeMemberRefParentType(data.classIdx),
+                                 TokenUtil::DecodeMemberRefParentRowIndex(data.classIdx), ret.parent);
     IL2CPP_ASSERT(ret.parent.parentType == TableType::TYPEDEF || ret.parent.parentType == TableType::TYPEREF || ret.parent.parentType == TableType::TYPESPEC);
     ReadMemberRefSig(nullptr, data, ret.signature);
 }
 
-void Image::ReadMethodRefInfoFromMemberRef(const Il2CppGenericContainer* klassGenericContainer, const Il2CppGenericContainer* methodGenericContainer,
-                                           uint32_t rowIndex, MethodRefInfo& ret)
+void Image::ReadMethodRefInfoFromMemberRef(Il2CppMetadataGenericContainerHandle klassGenericContainer,
+                                           Il2CppMetadataGenericContainerHandle methodGenericContainer, uint32_t rowIndex, MethodRefInfo& ret)
 {
     ResolveMemberRef rmr = {};
     ReadResolveMemberRefFromMemberRef(klassGenericContainer, methodGenericContainer, rowIndex, rmr);
     IL2CPP_ASSERT(rmr.parent.parentType == TableType::TYPEDEF || rmr.parent.parentType == TableType::TYPEREF || rmr.parent.parentType == TableType::TYPESPEC);
     IL2CPP_ASSERT(rmr.signature.memberType == TableType::METHODPTR);
     ret.containerType = rmr.parent.type;
-    ret.methodDef = ResolveMethodDefinition(rmr.parent.type, rmr.name, rmr.signature.method);
+    ret.methodHandle = MemberResolve::ResolveMethodDefinition(rmr.parent.type, rmr.name, rmr.signature.method);
 }
 
-const Il2CppGenericInst* Image::ReadMethodSpecInstantiation(uint32_t signature, const Il2CppGenericContainer* klassGenericContainer,
-                                                            const Il2CppGenericContainer* methodGenericContainer)
+const Il2CppGenericInst* Image::ReadMethodSpecInstantiation(uint32_t signature, Il2CppMetadataGenericContainerHandle klassGenericContainer,
+                                                            Il2CppMetadataGenericContainerHandle methodGenericContainer)
 {
     BlobReader reader = _rawImage->GetBlobReaderByRawIndex(signature);
     uint8_t rawSigFlags = reader.ReadByte();
@@ -688,19 +704,19 @@ const Il2CppGenericInst* Image::ReadMethodSpecInstantiation(uint32_t signature, 
     return il2cpp::vm::MetadataCache::GetGenericInst(types, argCount);
 }
 
-void Image::ReadFieldRefInfoFromMemberRef(const Il2CppGenericContainer* klassGenericContainer, const Il2CppGenericContainer* methodGenericContainer,
-                                          uint32_t rowIndex, FieldRefInfo& ret)
+void Image::ReadFieldRefInfoFromMemberRef(Il2CppMetadataGenericContainerHandle klassGenericContainer,
+                                          Il2CppMetadataGenericContainerHandle methodGenericContainer, uint32_t rowIndex, FieldRefInfo& ret)
 {
     ResolveMemberRef rmr = {};
     ReadResolveMemberRefFromMemberRef(klassGenericContainer, methodGenericContainer, rowIndex, rmr);
     IL2CPP_ASSERT(rmr.parent.parentType == TableType::TYPEDEF || rmr.parent.parentType == TableType::TYPEREF || rmr.parent.parentType == TableType::TYPESPEC);
     IL2CPP_ASSERT(rmr.signature.memberType == TableType::FIELDPTR);
     ret.containerType = rmr.parent.type;
-    ResolveFieldThrow(rmr.parent.type, rmr.name, rmr.signature.field.type, ret.field);
+    MemberResolve::ResolveFieldThrow(rmr.parent.type, rmr.name, rmr.signature.field.type, ret.fieldIndex);
 }
 
-void Image::ReadLocalVarSig(BlobReader& reader, const Il2CppGenericContainer* klassGenericContainer, const Il2CppGenericContainer* methodGenericContainer,
-                            il2cpp::utils::dynamic_array<const Il2CppType*>& vars)
+void Image::ReadLocalVarSig(BlobReader& reader, Il2CppMetadataGenericContainerHandle klassGenericContainer,
+                            Il2CppMetadataGenericContainerHandle methodGenericContainer, il2cpp::utils::dynamic_array<const Il2CppType*>& vars)
 {
     uint8_t sig = reader.ReadByte();
     IL2CPP_ASSERT(sig == 0x7);
@@ -713,8 +729,8 @@ void Image::ReadLocalVarSig(BlobReader& reader, const Il2CppGenericContainer* kl
     }
 }
 
-void Image::ReadStandAloneSig(uint32_t signatureIdx, const Il2CppGenericContainer* klassGenericContainer, const Il2CppGenericContainer* methodGenericContainer,
-                              ResolveStandAloneMethodSig& methodSig)
+void Image::ReadStandAloneSig(uint32_t signatureIdx, Il2CppMetadataGenericContainerHandle klassGenericContainer,
+                              Il2CppMetadataGenericContainerHandle methodGenericContainer, ResolveStandAloneMethodSig& methodSig)
 {
     BlobReader reader = _rawImage->GetBlobReaderByRawIndex(signatureIdx);
     uint8_t sig = reader.ReadByte();
@@ -722,7 +738,7 @@ void Image::ReadStandAloneSig(uint32_t signatureIdx, const Il2CppGenericContaine
     uint32_t paramCount = reader.ReadCompressedUint32();
     if (paramCount > 0xFFFE)
     {
-        RaiseBadImageException("ReadStandAloneSig exceed max param count");
+        utils::ExceptionUtil::RaiseBadImageFormatException("ReadStandAloneSig exceed max param count");
     }
     methodSig.returnType = ReadType(reader, klassGenericContainer, methodGenericContainer);
     if (paramCount > 0)
@@ -734,7 +750,7 @@ void Image::ReadStandAloneSig(uint32_t signatureIdx, const Il2CppGenericContaine
     }
     if (reader.NonEmpty())
     {
-        RaiseNotSupportedException("ReadStandAloneSig don't support sentinel params");
+        utils::ExceptionUtil::RaiseNotSupportedException("ReadStandAloneSig don't support sentinel params");
     }
 }
 
@@ -742,7 +758,7 @@ Il2CppClass* Image::FindNetStandardExportedType(const char* namespaceStr, const 
 {
     for (const char** ptrAssName = s_netstandardRefs; *ptrAssName; ptrAssName++)
     {
-        const Il2CppAssembly* refAss = il2cpp::vm::Assembly::GetLoadedAssembly(*ptrAssName);
+        const Il2CppAssembly* refAss = interop::Il2CppApi::FindAssemblyByName(*ptrAssName);
         if (refAss)
         {
             const Il2CppImage* image2 = il2cpp::vm::Assembly::GetImage(refAss);
@@ -779,8 +795,9 @@ const Il2CppType* Image::GetIl2CppType(uint32_t assemblyRefIndex, uint32_t typeN
         {
             return nullptr;
         }
-        il2cpp::vm::Exception::Raise(
-            il2cpp::vm::Exception::GetTypeLoadException(CStringToStringView(typeNamespaceStr), CStringToStringView(typeNameStr), CStringToStringView(assName)));
+        il2cpp::vm::Exception::Raise(il2cpp::vm::Exception::GetTypeLoadException(utils::StringUtil::CStringToStringView(typeNamespaceStr),
+                                                                                 utils::StringUtil::CStringToStringView(typeNameStr),
+                                                                                 utils::StringUtil::CStringToStringView(assName)));
     }
     return &klass->byval_arg;
 }
@@ -807,25 +824,17 @@ void Image::ReadMethodBody(const Il2CppMethodDefinition& methodDef, const TbMeth
         else
         {
             IL2CPP_ASSERT(smallFatFlags == (uint8_t)CorILMethodFormat::Fat);
-            const CorILMethodFatHeader* methodHeader = (const CorILMethodFatHeader*)GetAlignBorder<4>(bodyStart);
+            const CorILMethodFatHeader* methodHeader = (const CorILMethodFatHeader*)utils::ByteOrder::GetAlignBorder<4>(bodyStart);
             IL2CPP_ASSERT(methodHeader->size == 3);
             body.flags = methodHeader->flags;
             body.ilcodes = bodyStart + methodHeader->size * 4;
             body.codeSize = methodHeader->codeSize;
             body.maxStack = methodHeader->maxStack;
-
-            if (methodHeader->localVarSigToken)
-            {
-                TbStandAloneSig sigData = _rawImage->ReadStandAloneSig(DecodeTokenRowIndex(methodHeader->localVarSigToken));
-
-                BlobReader reader = _rawImage->GetBlobReaderByRawIndex(sigData.signature);
-                ReadLocalVarSig(reader, GetGenericContainerByTypeDefRawIndex(DecodeMetadataIndex(methodDef.declaringType)),
-                                GetGenericContainerByRawIndex(DecodeMetadataIndex(methodDef.genericContainerIndex)), body.localVars);
-            }
+            body.localVarSigToken = methodHeader->localVarSigToken;
         }
         if (body.flags & (uint8_t)CorILMethodFormat::MoreSects)
         {
-            const byte* nextSection = (const byte*)GetAlignBorder<4>(body.ilcodes + body.codeSize);
+            const byte* nextSection = (const byte*)utils::ByteOrder::GetAlignBorder<4>(body.ilcodes + body.codeSize);
             while (true)
             {
                 byte kind = *nextSection;
@@ -902,8 +911,8 @@ Il2CppString* Image::GetIl2CppUserStringFromRawIndex(StringIndex index)
     }
 }
 
-Il2CppClass* Image::GetClassFromToken(Token2RuntimeHandleMap& tokenCache, uint32_t token, const Il2CppGenericContainer* klassGenericContainer,
-                                      const Il2CppGenericContainer* methodGenericContainer, const Il2CppGenericContext* genericContext)
+Il2CppClass* Image::GetClassFromToken(Token2RuntimeHandleMap& tokenCache, uint32_t token, Il2CppMetadataGenericContainerHandle klassGenericContainer,
+                                      Il2CppMetadataGenericContainerHandle methodGenericContainer, const Il2CppGenericContext* genericContext)
 {
     TokenGenericContextType key(token, genericContext);
     auto it = tokenCache.find(key);
@@ -912,7 +921,8 @@ Il2CppClass* Image::GetClassFromToken(Token2RuntimeHandleMap& tokenCache, uint32
         return (Il2CppClass*)it->second;
     }
 
-    const Il2CppType* originType = ReadTypeFromToken(klassGenericContainer, methodGenericContainer, DecodeTokenTableType(token), DecodeTokenRowIndex(token));
+    const Il2CppType* originType =
+        ReadTypeFromToken(klassGenericContainer, methodGenericContainer, TokenUtil::DecodeTokenTableType(token), TokenUtil::DecodeTokenRowIndex(token));
     const Il2CppType* resultType =
         genericContext != nullptr ? il2cpp::metadata::GenericMetadata::InflateIfNeeded(originType, genericContext, true) : originType;
     Il2CppClass* klass = il2cpp::vm::Class::FromIl2CppType(resultType);
@@ -925,21 +935,16 @@ Il2CppClass* Image::GetClassFromToken(Token2RuntimeHandleMap& tokenCache, uint32
     return klass;
 }
 
-const FieldInfo* Image::GetFieldInfoFromFieldRef(const Il2CppType& type, const Il2CppFieldDefinition* fieldDef)
+const FieldInfo* Image::GetFieldInfoFromFieldRef(const Il2CppType& type, TypeFieldIndex fieldIndex)
 {
     Il2CppClass* klass = il2cpp::vm::Class::FromIl2CppType(&type);
-    const char* name = il2cpp::vm::GlobalMetadata::GetStringFromIndex(fieldDef->nameIndex);
-    void* iter = nullptr;
-    for (const FieldInfo* cur = nullptr; (cur = il2cpp::vm::Class::GetFields(klass, &iter)) != nullptr;)
-    {
-        if (cur->token == fieldDef->token)
-        {
-            IL2CPP_ASSERT(std::strcmp(cur->name, name) == 0);
-            return cur;
-        }
-    }
-    RaiseMissingFieldException(&type, name);
-    return nullptr;
+    il2cpp::vm::Class::SetupFields(klass);
+#if IL2CPP_DEBUG
+    Il2CppMetadataTypeHandle typeHandle = MetadataUtil::GetUnderlyingTypeHandle(&type);
+    HYBRIDCLR_DECODE_TYPE_DEFINITION_FROM_HANDLE(typeDef, typeHandle);
+    IL2CPP_ASSERT(fieldIndex >= 0 && fieldIndex < typeDef->field_count);
+#endif
+    return klass->fields + fieldIndex;
 }
 
 const MethodInfo* Image::ResolveMethodInfo(const Il2CppType* type, const char* resolveMethodName, const MethodRefSig& resolveSig,
@@ -947,17 +952,20 @@ const MethodInfo* Image::ResolveMethodInfo(const Il2CppType* type, const char* r
 {
     if (type->type != IL2CPP_TYPE_ARRAY)
     {
-        const Il2CppTypeDefinition* typeDef = GetUnderlyingTypeDefinition(type);
-        const Il2CppGenericContainer* klassGenericContainer = GetGenericContainerFromIl2CppType(type);
-        const char* typeName = il2cpp::vm::GlobalMetadata::GetStringFromIndex(typeDef->nameIndex);
+        Il2CppMetadataTypeHandle typeHandle = MetadataUtil::GetUnderlyingTypeHandle(type);
+        HYBRIDCLR_DECODE_TYPE_DEFINITION_FROM_HANDLE(typeDef, typeHandle);
+        Il2CppMetadataGenericContainerHandle klassGenericContainer = metadata::MetadataUtil::GetGenericContainerFromIl2CppType(type);
+        const char* typeName = interop::Il2CppApi::GetCStringFromIndex(typeDef->nameIndex);
         for (uint32_t i = 0; i < typeDef->method_count; i++)
         {
-            const Il2CppMethodDefinition* methodDef = il2cpp::vm::GlobalMetadata::GetMethodDefinitionFromIndex(typeDef->methodStart + i);
-            const char* methodName = il2cpp::vm::GlobalMetadata::GetStringFromIndex(methodDef->nameIndex);
+            MethodIndex encodedMethodIndex = typeDef->methodStart + i;
+            Il2CppMetadataMethodDefinitionHandle methodHandle = interop::Il2CppApi::GetMethodHandleFromIndex(encodedMethodIndex);
+            HYBRIDCLR_DECODE_METHOD_DEFINITION_FROM_HANDLE(methodDef, methodHandle);
+            const char* methodName = interop::Il2CppApi::GetCStringFromIndex(methodDef->nameIndex);
             IL2CPP_ASSERT((genericInstantiation ? genericInstantiation->type_argc : 0) == resolveSig.genericParamCount);
-            if (std::strcmp(resolveMethodName, methodName) == 0 && IsMatchMethodSig(methodDef, resolveSig, klassGenericContainer))
+            if (std::strcmp(resolveMethodName, methodName) == 0 && MemberResolve::IsMatchMethodSig(*methodDef, resolveSig, klassGenericContainer))
             {
-                return GetMethodInfo(type, methodDef, genericInstantiation, genericContext);
+                return GetMethodInfo(type, methodHandle, genericInstantiation, genericContext);
             }
         }
     }
@@ -972,52 +980,59 @@ const MethodInfo* Image::ResolveMethodInfo(const Il2CppType* type, const char* r
         for (uint16_t i = 0; i < arrayKlass->method_count; i++)
         {
             const MethodInfo* method = arrayKlass->methods[i];
-            if (std::strcmp(resolveMethodName, method->name) == 0 && IsMatchMethodSig(method, resolveSig, genericClassInstArgv, genericMethodInstArgv))
+            if (std::strcmp(resolveMethodName, method->name) == 0 &&
+                MemberResolve::IsMatchMethodSig(method, resolveSig, genericClassInstArgv, genericMethodInstArgv))
             {
                 return method;
             }
         }
     }
-    RaiseMethodNotFindException(type, resolveMethodName);
+    utils::ExceptionUtil::RaiseMethodNotFindException(type, resolveMethodName);
     return nullptr;
 }
 
-const void* Image::ReadRuntimeHandleFromMemberRef(const Il2CppGenericContainer* klassGenericContainer, const Il2CppGenericContainer* methodGenericContainer,
-                                                  const Il2CppGenericContext* genericContext, uint32_t rowIndex)
+const void* Image::ReadRuntimeHandleFromMemberRef(Il2CppMetadataGenericContainerHandle klassGenericContainer,
+                                                  Il2CppMetadataGenericContainerHandle methodGenericContainer, const Il2CppGenericContext* genericContext,
+                                                  uint32_t rowIndex)
 {
     ResolveMemberRef rmr = {};
     ReadResolveMemberRefFromMemberRef(klassGenericContainer, methodGenericContainer, rowIndex, rmr);
     if (rmr.signature.memberType == TableType::FIELDPTR)
     {
-        const Il2CppFieldDefinition* fieldDef = nullptr;
-        ResolveFieldThrow(rmr.parent.type, rmr.name, rmr.signature.field.type, fieldDef);
-        if (!fieldDef)
-        {
-            RaiseMissingFieldException(rmr.parent.type, rmr.name);
-        }
+        TypeFieldIndex fieldIndex = kInvalidIndex;
+        MemberResolve::ResolveFieldThrow(rmr.parent.type, rmr.name, rmr.signature.field.type, fieldIndex);
         const Il2CppType* parentType =
             genericContext != nullptr ? il2cpp::metadata::GenericMetadata::InflateIfNeeded(rmr.parent.type, genericContext, true) : rmr.parent.type;
-        const FieldInfo* fieldInfo = GetFieldInfoFromFieldRef(*parentType, fieldDef);
+        const FieldInfo* fieldInfo = GetFieldInfoFromFieldRef(*parentType, fieldIndex);
+        if (fieldInfo)
+        {
+            il2cpp::vm::Class::Init(fieldInfo->parent);
+        }
         return fieldInfo;
     }
     else if (rmr.signature.memberType == TableType::METHODPTR)
     {
         const Il2CppType* parentType =
             genericContext != nullptr ? il2cpp::metadata::GenericMetadata::InflateIfNeeded(rmr.parent.type, genericContext, true) : rmr.parent.type;
-        return ResolveMethodInfo(parentType, rmr.name, rmr.signature.method, nullptr, genericContext);
+        const MethodInfo* methodInfo = ResolveMethodInfo(parentType, rmr.name, rmr.signature.method, nullptr, genericContext);
+        if (methodInfo)
+        {
+            il2cpp::vm::Class::Init(methodInfo->klass);
+        }
+        return methodInfo;
     }
     else
     {
-        RaiseExecutionEngineException("GetRuntimeHandleFromToken invaild ParentType");
+        utils::ExceptionUtil::RaiseExecutionEngineException("GetRuntimeHandleFromToken invaild ParentType");
         return nullptr;
     }
 }
 
-const void* Image::GetRuntimeHandleFromToken(Token2RuntimeHandleMap& tokenCache, uint32_t token, const Il2CppGenericContainer* klassGenericContainer,
-                                             const Il2CppGenericContainer* methodGenericContainer, const Il2CppGenericContext* genericContext)
+const void* Image::GetRuntimeHandleFromToken(Token2RuntimeHandleMap& tokenCache, uint32_t token, Il2CppMetadataGenericContainerHandle klassGenericContainer,
+                                             Il2CppMetadataGenericContainerHandle methodGenericContainer, const Il2CppGenericContext* genericContext)
 {
-    TableType ttype = DecodeTokenTableType(token);
-    uint32_t rowIndex = DecodeTokenRowIndex(token);
+    TableType ttype = TokenUtil::DecodeTokenTableType(token);
+    uint32_t rowIndex = TokenUtil::DecodeTokenRowIndex(token);
     const void* handle = nullptr;
     switch (ttype)
     {
@@ -1028,7 +1043,7 @@ const void* Image::GetRuntimeHandleFromToken(Token2RuntimeHandleMap& tokenCache,
         const Il2CppType* type = ReadTypeFromToken(klassGenericContainer, methodGenericContainer, ttype, rowIndex);
         if (genericContext)
         {
-            type = TryInflateIfNeed(type, genericContext, true);
+            type = metadata::MetadataUtil::TryInflateIfNeed(type, genericContext, true);
         }
         handle = type;
         break;
@@ -1052,15 +1067,15 @@ const void* Image::GetRuntimeHandleFromToken(Token2RuntimeHandleMap& tokenCache,
     }
     default:
     {
-        RaiseExecutionEngineException("GetRuntimeHandleFromToken invaild TableType");
+        utils::ExceptionUtil::RaiseExecutionEngineException("GetRuntimeHandleFromToken invaild TableType");
         return nullptr;
     }
     }
     return handle;
 }
 
-const FieldInfo* Image::GetFieldInfoFromToken(Token2RuntimeHandleMap& tokenCache, uint32_t token, const Il2CppGenericContainer* klassGenericContainer,
-                                              const Il2CppGenericContainer* methodGenericContainer, const Il2CppGenericContext* genericContext)
+const FieldInfo* Image::GetFieldInfoFromToken(Token2RuntimeHandleMap& tokenCache, uint32_t token, Il2CppMetadataGenericContainerHandle klassGenericContainer,
+                                              Il2CppMetadataGenericContainerHandle methodGenericContainer, const Il2CppGenericContext* genericContext)
 {
     TokenGenericContextType key(token, genericContext);
     auto it = tokenCache.find(key);
@@ -1070,33 +1085,36 @@ const FieldInfo* Image::GetFieldInfoFromToken(Token2RuntimeHandleMap& tokenCache
     }
 
     FieldRefInfo fri;
-    ReadFieldRefInfoFromToken(klassGenericContainer, methodGenericContainer, DecodeTokenTableType(token), DecodeTokenRowIndex(token), fri);
-    if (!fri.field)
+    ReadFieldRefInfoFromToken(klassGenericContainer, methodGenericContainer, TokenUtil::DecodeTokenTableType(token), TokenUtil::DecodeTokenRowIndex(token),
+                              fri);
+    if (fri.fieldIndex == kInvalidIndex)
     {
         TEMP_FORMAT(errMsg, "token:%d", token);
-        RaiseMissingFieldException(fri.containerType, errMsg);
+        utils::ExceptionUtil::RaiseMissingFieldException(fri.containerType, errMsg);
     }
     const Il2CppType* resultType =
         genericContext != nullptr ? il2cpp::metadata::GenericMetadata::InflateIfNeeded(fri.containerType, genericContext, true) : fri.containerType;
-    const FieldInfo* fieldInfo = GetFieldInfoFromFieldRef(*resultType, fri.field);
+    const FieldInfo* fieldInfo = GetFieldInfoFromFieldRef(*resultType, fri.fieldIndex);
     il2cpp::vm::Class::Init(fieldInfo->parent);
     tokenCache.insert({key, (void*)fieldInfo});
     return fieldInfo;
 }
 
-const MethodInfo* Image::ReadMethodInfoFromToken(const Il2CppGenericContainer* klassGenericContainer, const Il2CppGenericContainer* methodGenericContainer,
-                                                 const Il2CppGenericContext* genericContext, const Il2CppGenericInst* genericInst, TableType tableType,
-                                                 uint32_t rowIndex)
+const MethodInfo* Image::ReadMethodInfoFromToken(Il2CppMetadataGenericContainerHandle klassGenericContainer,
+                                                 Il2CppMetadataGenericContainerHandle methodGenericContainer, const Il2CppGenericContext* genericContext,
+                                                 const Il2CppGenericInst* genericInst, TableType tableType, uint32_t rowIndex)
 {
     IL2CPP_ASSERT(rowIndex > 0);
     switch (tableType)
     {
     case TableType::METHOD:
     {
-        const Il2CppMethodDefinition* methodDef = GetMethodDefinitionFromRawIndex(rowIndex - 1);
-        const Il2CppTypeDefinition* declareType = (Il2CppTypeDefinition*)il2cpp::vm::GlobalMetadata::GetTypeHandleFromIndex(methodDef->declaringType);
-        const Il2CppType* type = il2cpp::vm::GlobalMetadata::GetIl2CppTypeFromIndex(declareType->byvalTypeIndex);
-        return GetMethodInfo(type, methodDef, genericInst, genericContext);
+        Il2CppMetadataMethodDefinitionHandle methodHandle = GetMethodHandleFromRawIndex(rowIndex - 1);
+        HYBRIDCLR_DECODE_METHOD_DEFINITION_FROM_HANDLE(methodDef, methodHandle);
+        Il2CppMetadataTypeHandle declareTypeHandle = interop::Il2CppApi::GetTypeHandleFromIndex(methodDef->declaringType);
+        HYBRIDCLR_DECODE_TYPE_DEFINITION_FROM_HANDLE(declareType, declareTypeHandle);
+        const Il2CppType* type = interop::Il2CppApi::GetIl2CppTypeFromIndex(declareType->byvalTypeIndex);
+        return GetMethodInfo(type, methodHandle, genericInst, genericContext);
     }
     case TableType::MEMBERREF:
     {
@@ -1107,7 +1125,7 @@ const MethodInfo* Image::ReadMethodInfoFromToken(const Il2CppGenericContainer* k
         IL2CPP_ASSERT(rmr.signature.memberType == TableType::METHODPTR);
         if (genericContext)
         {
-            rmr.parent.type = TryInflateIfNeed(rmr.parent.type, genericContext, true);
+            rmr.parent.type = metadata::MetadataUtil::TryInflateIfNeed(rmr.parent.type, genericContext, true);
         }
         return ResolveMethodInfo(rmr.parent.type, rmr.name, rmr.signature.method, genericInst, genericContext);
     }
@@ -1115,10 +1133,10 @@ const MethodInfo* Image::ReadMethodInfoFromToken(const Il2CppGenericContainer* k
     {
         TbMethodSpec methodSpec = _rawImage->ReadMethodSpec(rowIndex);
         const Il2CppGenericInst* genericInstantiation = ReadMethodSpecInstantiation(methodSpec.instantiation, klassGenericContainer, methodGenericContainer);
-        genericInstantiation = TryInflateGenericInst(genericInstantiation, genericContext);
+        genericInstantiation = metadata::MetadataUtil::TryInflateGenericInst(genericInstantiation, genericContext);
 
-        TableType methodTableType = DecodeMethodDefOrRefCodedIndexTableType(methodSpec.method);
-        uint32_t methodRowIndex = DecodeMethodDefOrRefCodedIndexRowIndex(methodSpec.method);
+        TableType methodTableType = TokenUtil::DecodeMethodDefOrRefCodedIndexTableType(methodSpec.method);
+        uint32_t methodRowIndex = TokenUtil::DecodeMethodDefOrRefCodedIndexRowIndex(methodSpec.method);
         switch (methodTableType)
         {
         case TableType::METHOD:
@@ -1133,7 +1151,7 @@ const MethodInfo* Image::ReadMethodInfoFromToken(const Il2CppGenericContainer* k
         }
         default:
         {
-            RaiseBadImageException("ReadMethodSpec invaild TableType");
+            utils::ExceptionUtil::RaiseBadImageFormatException("ReadMethodSpec invaild TableType");
             return nullptr;
         }
         }
@@ -1141,14 +1159,14 @@ const MethodInfo* Image::ReadMethodInfoFromToken(const Il2CppGenericContainer* k
     }
     default:
     {
-        RaiseBadImageException("ReadMethodInfoFromToken invaild TableType");
+        utils::ExceptionUtil::RaiseBadImageFormatException("ReadMethodInfoFromToken invaild TableType");
         return nullptr;
     }
     }
 }
 
-const MethodInfo* Image::GetMethodInfoFromToken(Token2RuntimeHandleMap& tokenCache, uint32_t token, const Il2CppGenericContainer* klassGenericContainer,
-                                                const Il2CppGenericContainer* methodGenericContainer, const Il2CppGenericContext* genericContext)
+const MethodInfo* Image::GetMethodInfoFromToken(Token2RuntimeHandleMap& tokenCache, uint32_t token, Il2CppMetadataGenericContainerHandle klassGenericContainer,
+                                                Il2CppMetadataGenericContainerHandle methodGenericContainer, const Il2CppGenericContext* genericContext)
 {
     auto key = std::tuple<uint32_t, const Il2CppGenericContext*>(token, genericContext);
     auto it = tokenCache.find(key);
@@ -1157,8 +1175,8 @@ const MethodInfo* Image::GetMethodInfoFromToken(Token2RuntimeHandleMap& tokenCac
         return (const MethodInfo*)it->second;
     }
 
-    const MethodInfo* method = ReadMethodInfoFromToken(klassGenericContainer, methodGenericContainer, genericContext, nullptr, DecodeTokenTableType(token),
-                                                       DecodeTokenRowIndex(token));
+    const MethodInfo* method = ReadMethodInfoFromToken(klassGenericContainer, methodGenericContainer, genericContext, nullptr,
+                                                       TokenUtil::DecodeTokenTableType(token), TokenUtil::DecodeTokenRowIndex(token));
 
     IL2CPP_ASSERT(method);
     il2cpp::vm::Class::Init(method->klass);
@@ -1167,17 +1185,17 @@ const MethodInfo* Image::GetMethodInfoFromToken(Token2RuntimeHandleMap& tokenCac
     return method;
 }
 
-const MethodInfo* Image::GetMethodInfo(const Il2CppType* containerType, const Il2CppMethodDefinition* methodDef, const Il2CppGenericInst* instantiation,
-                                       const Il2CppGenericContext* genericContext)
+const MethodInfo* Image::GetMethodInfo(const Il2CppType* containerType, Il2CppMetadataMethodDefinitionHandle methodHandle,
+                                       const Il2CppGenericInst* instantiation, const Il2CppGenericContext* genericContext)
 {
-    const Il2CppType* finalContainerType = TryInflateIfNeed(containerType, genericContext, true);
-    const MethodInfo* method = GetMethodInfoFromMethodDef(containerType, methodDef);
+    const Il2CppType* finalContainerType = metadata::MetadataUtil::TryInflateIfNeed(containerType, genericContext, true);
+    const MethodInfo* method = MemberResolve::GetMethodInfoFromMethodDef(containerType, methodHandle);
     IL2CPP_ASSERT(method);
     // final genericContext = finalContainerType.class_inst + mri.instantiation
     if (instantiation)
     {
         const Il2CppGenericInst* finalClassIns =
-            finalContainerType->type == IL2CPP_TYPE_GENERICINST ? finalContainerType->data.generic_class->context.class_inst : nullptr;
+            finalContainerType->type == IL2CPP_TYPE_GENERICINST ? MetadataUtil::GetGenericClassInst(finalContainerType->data.generic_class) : nullptr;
         const Il2CppGenericInst* finalMethodIns = instantiation;
         Il2CppGenericContext finalGenericContext = {finalClassIns, finalMethodIns};
         method = method->is_inflated ? method->genericMethod->methodDefinition : method;
@@ -1187,23 +1205,23 @@ const MethodInfo* Image::GetMethodInfo(const Il2CppType* containerType, const Il
     return method;
 }
 
-void Image::GetStandAloneMethodSigFromToken(uint32_t token, const Il2CppGenericContainer* klassGenericContainer,
-                                            const Il2CppGenericContainer* methodGenericContainer, const Il2CppGenericContext* genericContext,
+void Image::GetStandAloneMethodSigFromToken(uint32_t token, Il2CppMetadataGenericContainerHandle klassGenericContainer,
+                                            Il2CppMetadataGenericContainerHandle methodGenericContainer, const Il2CppGenericContext* genericContext,
                                             ResolveStandAloneMethodSig& methodSig)
 {
-    TbStandAloneSig sas = _rawImage->ReadStandAloneSig(DecodeTokenRowIndex(token));
+    TbStandAloneSig sas = _rawImage->ReadStandAloneSig(TokenUtil::DecodeTokenRowIndex(token));
     ReadStandAloneSig(sas.signature, klassGenericContainer, methodGenericContainer, methodSig);
     if (genericContext)
     {
-        methodSig.returnType = TryInflateIfNeed(methodSig.returnType, genericContext, true);
+        methodSig.returnType = metadata::MetadataUtil::TryInflateIfNeed(methodSig.returnType, genericContext, true);
         for (uint32_t i = 0, n = (uint32_t)methodSig.params.size(); i < n; i++)
         {
-            methodSig.params[i] = TryInflateIfNeed(methodSig.params[i], genericContext, true);
+            methodSig.params[i] = metadata::MetadataUtil::TryInflateIfNeed(methodSig.params[i], genericContext, true);
         }
     }
 }
 
-void Image::ReadFieldRefInfoFromToken(const Il2CppGenericContainer* klassGenericContainer, const Il2CppGenericContainer* methodGenericContainer,
+void Image::ReadFieldRefInfoFromToken(Il2CppMetadataGenericContainerHandle klassGenericContainer, Il2CppMetadataGenericContainerHandle methodGenericContainer,
                                       TableType tableType, uint32_t rowIndex, FieldRefInfo& ret)
 {
     IL2CPP_ASSERT(rowIndex > 0);

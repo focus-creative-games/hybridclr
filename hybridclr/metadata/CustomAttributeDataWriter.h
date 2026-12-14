@@ -19,7 +19,6 @@
 // SOFTWARE.
 
 #pragma once
-
 #include "BlobReader.h"
 
 #include "../CommonDef.h"

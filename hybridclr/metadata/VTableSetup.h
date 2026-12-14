@@ -19,14 +19,20 @@
 // SOFTWARE.
 
 #pragma once
-
 #include <vector>
 
 #include "metadata/Il2CppTypeHash.h"
 #include "metadata/Il2CppTypeCompare.h"
+#include "utils/Il2CppHashMap.h"
+#include "utils/Il2CppHashSet.h"
+#include "utils/HashUtils.h"
 
 #include "../CommonDef.h"
+#include "TokenUtil.h"
+#include "MetadataIndex.h"
 #include "MetadataUtil.h"
+#include "MemberResolve.h"
+#include "vm/GlobalMetadataFileInternals.h"
 
 namespace hybridclr
 {
@@ -35,13 +41,13 @@ namespace metadata
 struct GenericClassMethod
 {
     const Il2CppType* type;
-    const Il2CppMethodDefinition* method;
+    Il2CppMetadataMethodDefinitionHandle method;
     const char* name; // TODO remove
 };
 
 struct VirtualMethodImpl
 {
-    const Il2CppMethodDefinition* method;
+    Il2CppMetadataMethodDefinitionHandle method;
     const Il2CppType* type;
     uint16_t slot;
     // const char* name; //  TODO for debug
@@ -77,10 +83,10 @@ class VTableSetUp
         return _parent;
     }
 
-    const Il2CppType* FindImplType(const Il2CppMethodDefinition* methodDef);
+    const Il2CppType* FindImplType(const MethodInfo* methodInfo);
     const VTableSetUp* FindAncestorTypeTree(const Il2CppType* implType);
-    const GenericClassMethod* FindImplMethod(const Il2CppType* containerType, const Il2CppMethodDefinition* methodDef);
-    const GenericClassMethod* FindPublicImplMethodForInterface(const Il2CppType* containerType, const Il2CppMethodDefinition* methodDef, bool searchHierarchy);
+    const GenericClassMethod* FindImplMethod(const Il2CppType* containerType, Il2CppMetadataMethodDefinitionHandle methodHandle);
+    const GenericClassMethod* FindPublicImplMethodForInterface(const Il2CppType* containerType, Il2CppMetadataMethodDefinitionHandle methodHandle, bool searchHierarchy);
 
     const std::vector<RawInterfaceOffsetInfo>& GetInterfaceOffsetInfos() const
     {
@@ -99,12 +105,12 @@ class VTableSetUp
 
     uint32_t GetTypeIndex() const
     {
-        return _typeDef->byvalTypeIndex;
+        return _typeDef.byvalTypeIndex;
     }
 
     bool IsInterType() const
     {
-        return hybridclr::metadata::IsInterpreterType(_typeDef);
+        return MetadataUtil::IsInterpreterType(_typeDef);
     }
 
   private:
@@ -141,18 +147,19 @@ class VTableSetUp
     uint16_t FindDefaultOverrideExplicitInterfaceSlot(GenericClassMethod& gcm, const Uin16Set& explicitImplSlots,
                                                       const std::vector<uint16_t>& implInterfaceOffsetIdxs);
     uint16_t FindExplicitOverrideInterfaceSlot(GenericClassMethod& gcm, const Int32ToUin16Map& explicitImplSlots);
-    void ApplyOverrideMethod(const GenericClassMethod* beOverrideParentMethod, const Il2CppMethodDefinition* overrideMethodDef, uint16_t checkOverrideMaxIdx);
+    void ApplyOverrideMethod(const GenericClassMethod* beOverrideParentMethod, Il2CppMetadataMethodDefinitionHandle overrideMethodHandle, uint16_t checkOverrideMaxIdx);
     void ApplyExplicitOverride(const std::vector<uint16_t>& implInterfaceOffsetIdxs, Int32ToUin16Map& explicitImplToken2Slots, const Il2CppType* declaringType,
-                               const Il2CppMethodDefinition* decalringMethod, const Il2CppType* implType, const Il2CppMethodDefinition* implMethod);
+                               Il2CppMetadataMethodDefinitionHandle decalringMethodHandle, const Il2CppType* implType, Il2CppMetadataMethodDefinitionHandle implMethodHandle);
     void ApplyAOTInterfaceExplicitOverride(const std::vector<uint16_t>& implInterfaceOffsetIdxs, Int32ToUin16Map& explicitImplToken2Slots,
-                                           const Il2CppType* intfType, const Il2CppType* implType, const Il2CppMethodDefinition* implMethod);
+                                           const Il2CppType* intfType, const Il2CppType* implType, Il2CppMetadataMethodDefinitionHandle implMethodHandle);
 
     VTableSetUp* _parent;
     std::vector<VTableSetUp*> _interfaces;
     std::vector<RawInterfaceOffsetInfo> _interfaceOffsetInfos;
 
     const Il2CppType* _type;
-    const Il2CppTypeDefinition* _typeDef;
+    Il2CppMetadataTypeHandle _typeHandle;
+    Il2CppTypeDefinition _typeDef;
     const char* _name; // TODO remove
 
     std::vector<GenericClassMethod> _virtualMethods;

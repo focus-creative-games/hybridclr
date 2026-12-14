@@ -34,16 +34,16 @@
 #include "vm/Class.h"
 #include "vm/ScopedThreadAttacher.h"
 
-#include "../metadata/MetadataUtil.h"
+#include "TokenUtil.h"
+#include "MetadataIndex.h"
+#include "MetadataUtil.h"
+#include "MemberResolve.h"
 
-
-#include "../interpreter/InterpreterModule.h"
-#include "../interpreter/MethodBridge.h"
-#include "../interpreter/Interpreter.h"
-#include "../interpreter/MemoryUtil.h"
-#include "../interpreter/InstrinctDef.h"
-
-using namespace hybridclr::interpreter;
+#include "../interp/MethodBridge.h"
+#include "../interp/Interpreter.h"
+#include "../interp/IntrinsicDefs.h"
+#include "../utils/MemoryUtil.h"
+using namespace hybridclr::interp;
 using namespace hybridclr::metadata;
 
 #include "../generated/MethodBridge.inc"

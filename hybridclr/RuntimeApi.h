@@ -19,8 +19,6 @@
 // SOFTWARE.
 
 #pragma once
-
-#include <stdint.h>
 #include "CommonDef.h"
 
 namespace hybridclr
@@ -37,5 +35,6 @@ class RuntimeApi
 
     static int32_t PreJitClass(Il2CppReflectionType* type);
     static int32_t PreJitMethod(Il2CppReflectionMethod* method);
+
 };
 } // namespace hybridclr

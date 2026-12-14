@@ -19,9 +19,9 @@
 // SOFTWARE.
 
 #pragma once
-
 #include "../CommonDef.h"
-#include "MetadataUtil.h"
+#include "../utils/ExceptionUtil.h"
+#include "../utils/ByteOrder.h"
 
 namespace hybridclr
 {
@@ -75,7 +75,7 @@ class BlobReader
         {
             return value;
         }
-        // Sign extension depends on the encoded width, not the decoded magnitude.
+        // The sign-extension width comes from the encoding, not the decoded magnitude.
         if (lengthSize == 1)
         {
             return value - 0x40;
@@ -108,7 +108,7 @@ class BlobReader
         }
         else
         {
-            RaiseExecutionEngineException("bad metadata data. ReadEncodeLength fail");
+            utils::ExceptionUtil::RaiseExecutionEngineException("bad metadata data. ReadEncodeLength fail");
             return 0;
         }
     }
@@ -130,7 +130,7 @@ class BlobReader
     uint16_t Read16()
     {
         IL2CPP_ASSERT(_readPos + 2 <= _length);
-        uint16_t value = GetU2LittleEndian(_buf + _readPos);
+        uint16_t value = utils::ByteOrder::GetU2LittleEndian(_buf + _readPos);
         _readPos += 2;
         return value;
     }
@@ -138,7 +138,7 @@ class BlobReader
     uint32_t Read32()
     {
         IL2CPP_ASSERT(_readPos + 4 <= _length);
-        uint32_t value = (uint32_t)GetI4LittleEndian(_buf + _readPos);
+        uint32_t value = (uint32_t)utils::ByteOrder::GetI4LittleEndian(_buf + _readPos);
         _readPos += 4;
         return value;
     }
@@ -156,7 +156,7 @@ class BlobReader
     uint64_t Read64()
     {
         IL2CPP_ASSERT(_readPos + 8 <= _length);
-        uint64_t value = (uint64_t)GetI8LittleEndian(_buf + _readPos);
+        uint64_t value = (uint64_t)utils::ByteOrder::GetI8LittleEndian(_buf + _readPos);
         _readPos += 8;
         return value;
     }

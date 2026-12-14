@@ -29,9 +29,11 @@
 #include "icalls/mscorlib/System.Reflection/Assembly.h"
 
 #include "RuntimeApi.h"
-#include "interpreter/InterpreterModule.h"
-#include "metadata/MetadataModule.h"
-#include "transform/TransformModule.h"
+#include "./metadata/MetadataPool.h"
+#include "./metadata/Assembly.h"
+#include "./interp/MethodBridge.h"
+#include "./interp/transform/IRTransformer.h"
+#include "./profiler/ProfilerApi.h"
 
 namespace hybridclr
 {
@@ -39,8 +41,13 @@ namespace hybridclr
 void Runtime::Initialize()
 {
     RuntimeApi::RegisterInternalCalls();
-    metadata::MetadataModule::Initialize();
-    interpreter::InterpreterModule::Initialize();
-    transform::TransformModule::Initialize();
+    profiler::ProfilerApi::RegisterInternalCalls();
+
+    metadata::MetadataPool::Initialize();
+    metadata::InterpreterImage::Initialize();
+    metadata::Assembly::InitializePlaceHolderAssemblies();
+    
+    interp::MethodBridge::Initialize();
+    interp::IRTransformer::InitializeInstinctHandlers();
 }
 } // namespace hybridclr

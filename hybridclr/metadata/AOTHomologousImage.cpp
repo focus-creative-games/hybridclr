@@ -20,6 +20,7 @@
 
 #include "AOTHomologousImage.h"
 
+#include "hybridclr/metadata/MetadataUtil.h"
 #include "vm/MetadataLock.h"
 #include "vm/GlobalMetadata.h"
 #include "vm/Class.h"
@@ -27,6 +28,9 @@
 #include "vm/Exception.h"
 #include "vm/MetadataCache.h"
 #include "metadata/GenericMetadata.h"
+
+#include "PeImageLoader.h"
+#include "../utils/StringUtil.h"
 
 namespace hybridclr
 {
@@ -65,28 +69,12 @@ LoadImageErrorCode AOTHomologousImage::Load(const byte* imageData, size_t length
     {
         return err;
     }
-    err = _rawImage->Load(imageData, length);
-    if (err != LoadImageErrorCode::OK)
+    if (!PeImageLoader::Load(*_rawImage, imageData, length))
     {
         delete _rawImage;
         _rawImage = nullptr;
-        return err;
+        return LoadImageErrorCode::BAD_IMAGE;
     }
-
-    TbAssembly data = _rawImage->ReadAssembly(1);
-    const char* assName = _rawImage->GetStringFromRawIndex(data.name);
-    const Il2CppAssembly* aotAss = GetLoadedAssembly(assName);
-    // FIXME. not free memory.
-    if (!aotAss)
-    {
-        return LoadImageErrorCode::AOT_ASSEMBLY_NOT_FIND;
-    }
-    if (hybridclr::metadata::IsInterpreterImage(aotAss->image))
-    {
-        return LoadImageErrorCode::HOMOLOGOUS_ONLY_SUPPORT_AOT_ASSEMBLY;
-    }
-    _targetAssembly = aotAss;
-
     return LoadImageErrorCode::OK;
 }
 
@@ -106,8 +94,9 @@ const Il2CppType* AOTHomologousImage::GetModuleIl2CppType(uint32_t moduleRowInde
     {
         return nullptr;
     }
-    il2cpp::vm::Exception::Raise(il2cpp::vm::Exception::GetTypeLoadException(CStringToStringView(typeNamespaceStr), CStringToStringView(typeNameStr),
-                                                                             CStringToStringView(aotImage->nameNoExt)));
+    il2cpp::vm::Exception::Raise(il2cpp::vm::Exception::GetTypeLoadException(utils::StringUtil::CStringToStringView(typeNamespaceStr),
+                                                                             utils::StringUtil::CStringToStringView(typeNameStr),
+                                                                             utils::StringUtil::CStringToStringView(aotImage->nameNoExt)));
     return nullptr;
 }
 } // namespace metadata

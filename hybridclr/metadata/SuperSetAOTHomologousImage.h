@@ -19,7 +19,6 @@
 // SOFTWARE.
 
 #pragma once
-
 #include "AOTHomologousImage.h"
 #include "utils/Il2CppHashMap.h"
 #include "utils/HashUtils.h"
@@ -40,7 +39,7 @@ struct SuperSetTypeIntermediateInfo
     // const char* namespaze;
     // int32_t aotTypeIndex; // il2cpp type index
     const Il2CppType* aotIl2CppType;
-    const Il2CppTypeDefinition* aotTypeDef;
+    Il2CppMetadataTypeHandle aotTypeHandle;
     // const Il2CppClass* aotKlass;
 };
 
@@ -66,7 +65,7 @@ struct SuperSetMethodDefDetail
     // const Il2CppTypeDefinition* declaringTypeDef;
     // const Il2CppClass* declaringKlass;
     // const char* name;
-    const Il2CppMethodDefinition* aotMethodDef;
+    Il2CppMetadataMethodDefinitionHandle aotMethodHandle;
 };
 
 struct SuperSetFieldDefDetail
@@ -76,7 +75,7 @@ struct SuperSetFieldDefDetail
     // Il2CppType type;
     // const Il2CppTypeDefinition* declaringTypeDef;
     const Il2CppType* declaringIl2CppType;
-    const Il2CppFieldDefinition* aotFieldDef;
+    TypeFieldIndex aotFieldIndex;
 };
 
 class SuperSetAOTHomologousImage : public AOTHomologousImage
@@ -91,12 +90,12 @@ class SuperSetAOTHomologousImage : public AOTHomologousImage
     const Il2CppType* ReadTypeFromResolutionScope(uint32_t scope, uint32_t typeNamespace, uint32_t typeName) override;
     MethodBody* GetMethodBody(uint32_t token) override;
     const Il2CppType* GetIl2CppTypeFromRawTypeDefIndex(uint32_t index) override;
-    Il2CppGenericContainer* GetGenericContainerByRawIndex(uint32_t index) override;
-    Il2CppGenericContainer* GetGenericContainerByTypeDefRawIndex(int32_t typeDefIndex) override;
-    const Il2CppMethodDefinition* GetMethodDefinitionFromRawIndex(uint32_t index) override;
+    Il2CppMetadataGenericContainerHandle GetGenericContainerByRawIndex(uint32_t index) override;
+    Il2CppMetadataGenericContainerHandle GetGenericContainerByTypeDefRawIndex(int32_t typeDefIndex) override;
+    Il2CppMetadataMethodDefinitionHandle GetMethodHandleFromRawIndex(uint32_t index) override;
     void ReadFieldRefInfoFromFieldDefToken(uint32_t rowIndex, FieldRefInfo& ret) override;
 
-  private:
+  protected:
     void InitTypes0(std::vector<SuperSetTypeIntermediateInfo>& typeIntermediateInfos);
     void InitNestedClass(std::vector<SuperSetTypeIntermediateInfo>& typeIntermediateInfos);
     void InitType(std::vector<SuperSetTypeIntermediateInfo>& typeIntermediateInfos, SuperSetTypeIntermediateInfo& type);
@@ -104,6 +103,11 @@ class SuperSetAOTHomologousImage : public AOTHomologousImage
     void ReadMethodDefSig(BlobReader& reader, MethodRefSig& method);
     void InitMethods(std::vector<SuperSetTypeIntermediateInfo>& typeIntermediateInfos);
     void InitFields(std::vector<SuperSetTypeIntermediateInfo>& typeIntermediateInfos);
+
+    virtual bool NeedAccessMethodBody(const Il2CppTypeDefinition& targetTypeDef, const Il2CppMethodDefinition& targetMethodDef)
+    {
+        return targetTypeDef.genericContainerIndex != kGenericContainerIndexInvalid || targetMethodDef.genericContainerIndex != kGenericContainerIndexInvalid;
+    }
 
     const Il2CppType* _defaultIl2CppType;
 

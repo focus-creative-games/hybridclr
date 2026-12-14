@@ -20,13 +20,15 @@
 
 #include "ClassFieldLayoutCalculator.h"
 
+#include "hybridclr/interop/Il2CppApi.h"
+#include "hybridclr/metadata/Assembly.h"
 #include "metadata/FieldLayout.h"
-#include "metadata/GenericMetadata.h"
 #include "vm/Field.h"
 #include "vm/GlobalMetadata.h"
 
 #include "InterpreterImage.h"
-#include "MetadataModule.h"
+#include "../utils/ExceptionUtil.h"
+#include "../interop/MetadataCompat.h"
 
 namespace hybridclr
 {
@@ -126,9 +128,10 @@ SizeAndAlignment ClassFieldLayoutCalculator::GetTypeSizeAndAlignment(const Il2Cp
     case IL2CPP_TYPE_GENERICINST:
     {
         Il2CppGenericClass* gclass = type->data.generic_class;
+        Il2CppMetadataTypeHandle typeHandle = MetadataUtil::GetUnderlyingTypeHandle(type);
         // Il2CppClass* container_class = GenericClass::GetTypeDefinition(gclass);
-        const Il2CppTypeDefinition* typeDef = GetUnderlyingTypeDefinition(type);
-        if (IsValueType(typeDef))
+        HYBRIDCLR_DECODE_TYPE_DEFINITION_FROM_HANDLE(typeDef, typeHandle);
+        if (MetadataUtil::IsValueType(typeDef))
         {
             CalcClassNotStaticFields(type);
             ClassLayoutInfo& classLayout = *_classMap[type];
@@ -243,8 +246,8 @@ bool ClassFieldLayoutCalculator::IsBlittable(const Il2CppType* type)
     }
     case IL2CPP_TYPE_GENERICINST:
     {
-        const Il2CppTypeDefinition* typeDef = GetUnderlyingTypeDefinition(type);
-        if (IsValueType(typeDef))
+        HYBRIDCLR_DECODE_TYPE_DEFINITION_FROM_HANDLE(typeDef, MetadataUtil::GetUnderlyingTypeHandle(type));
+        if (MetadataUtil::IsValueType(typeDef))
         {
             CalcClassNotStaticFields(type);
             ClassLayoutInfo& classLayout = *_classMap[type];
@@ -298,12 +301,13 @@ void ClassFieldLayoutCalculator::CalcClassNotStaticFields(const Il2CppType* type
     }
     ClassLayoutInfo& layout = *(_classMap[type] = new (HYBRIDCLR_MALLOC_ZERO(sizeof(ClassLayoutInfo))) ClassLayoutInfo());
     layout.type = type;
-    const Il2CppTypeDefinition* typeDef = GetUnderlyingTypeDefinition(type);
-    const char* typeName = il2cpp::vm::GlobalMetadata::GetStringFromIndex(typeDef->nameIndex);
+    Il2CppMetadataTypeHandle typeHandle = MetadataUtil::GetUnderlyingTypeHandle(type);
+    HYBRIDCLR_DECODE_TYPE_DEFINITION_FROM_HANDLE(typeDef, typeHandle);
+    const char* typeName = interop::Il2CppApi::GetCStringFromIndex(typeDef->nameIndex);
     std::vector<FieldLayout>& fields = layout.fields;
     fields.resize(typeDef->field_count, {});
 
-    bool isCurAssemblyType = DecodeImageIndex(typeDef->byvalTypeIndex) == _image->GetIndex();
+    bool isCurAssemblyType = MetadataIndex::DecodeImageIndex(typeDef->byvalTypeIndex) == _image->GetIndex();
     if ((type->type == IL2CPP_TYPE_VALUETYPE || type->type == IL2CPP_TYPE_CLASS) && !isCurAssemblyType)
     {
         Il2CppClass* klass = il2cpp::vm::Class::FromIl2CppType(type);
@@ -316,24 +320,28 @@ void ClassFieldLayoutCalculator::CalcClassNotStaticFields(const Il2CppType* type
         return;
     }
 
-    const Il2CppGenericContext* gc = type->type == IL2CPP_TYPE_GENERICINST ? &type->data.generic_class->context : nullptr;
+    const Il2CppGenericContext context = {
+        type->type == IL2CPP_TYPE_GENERICINST ? MetadataUtil::GetGenericClassInst(type->data.generic_class) : nullptr,
+        nullptr
+    };
     for (uint16_t i = 0; i < typeDef->field_count; i++)
     {
-        Il2CppFieldDefinition* fieldDef = (Il2CppFieldDefinition*)il2cpp::vm::GlobalMetadata::GetFieldDefinitionFromTypeDefAndFieldIndex(typeDef, i);
-        const Il2CppType* fieldType = il2cpp::vm::GlobalMetadata::GetIl2CppTypeFromIndex(fieldDef->typeIndex);
-        const Il2CppType* inflatedFieldType = gc ? TryInflateIfNeed(fieldType, gc, true) : fieldType;
+        FieldIndex fieldIndex = typeDef->fieldStart + i;
+        HYBRIDCLR_DECODE_FIELD_DEFINITION_FROM_HANDLE(fieldDef, fieldIndex);
+        const Il2CppType* fieldType = interop::Il2CppApi::GetIl2CppTypeFromIndex(fieldDef.typeIndex);
+        const Il2CppType* inflatedFieldType = context.class_inst ? MetadataUtil::TryInflateIfNeed(fieldType, &context, true) : fieldType;
         FieldLayout& fieldLayout = fields[i];
         fieldLayout.type = inflatedFieldType;
         if (isCurAssemblyType)
         {
-            int32_t offset = _image->GetFieldOffset(typeDef, i);
+            int32_t offset = _image->GetFieldOffset(typeHandle, i);
             fieldLayout.offset = offset;
             fieldLayout.isNormalStatic = IsRawNormalStaticField(inflatedFieldType, offset);
             fieldLayout.isThreadStatic = IsRawThreadStaticField(inflatedFieldType, offset);
         }
         else
         {
-            Il2CppClass* klass = il2cpp::vm::GlobalMetadata::GetTypeInfoFromHandle((Il2CppMetadataTypeHandle)typeDef);
+            Il2CppClass* klass = il2cpp::vm::GlobalMetadata::GetTypeInfoFromHandle(typeHandle);
             il2cpp::vm::Class::SetupFields(klass);
             FieldInfo* fieldInfo = klass->fields + i;
             fieldLayout.offset = fieldInfo->offset;
@@ -342,7 +350,7 @@ void ClassFieldLayoutCalculator::CalcClassNotStaticFields(const Il2CppType* type
         }
     }
 
-    if (IsNotFullyInstantiatedType(type))
+    if (MetadataUtil::HasNotInstantiatedGenericType(type))
     {
         layout.instanceSize = 0;
         layout.actualSize = 0;
@@ -354,15 +362,15 @@ void ClassFieldLayoutCalculator::CalcClassNotStaticFields(const Il2CppType* type
 
     uint8_t packingSize = 0;
     int32_t layoutClassSize = 0;
-    if (IsInterpreterType(typeDef))
+    if (MetadataUtil::IsInterpreterType(typeDef))
     {
-        auto classLayoutData = MetadataModule::GetImage(typeDef)->GetClassLayout(typeDef);
+        auto classLayoutData = InterpreterImage::GetImage(typeHandle)->GetClassLayout(typeHandle);
         packingSize = (uint8_t)classLayoutData.packingSize;
         layoutClassSize = (int32_t)classLayoutData.classSize;
     }
     else
     {
-        packingSize = (uint8_t)il2cpp::vm::GlobalMetadata::StructLayoutPack((Il2CppMetadataTypeHandle)typeDef);
+        packingSize = (uint8_t)il2cpp::vm::GlobalMetadata::StructLayoutPack(typeHandle);
     }
     int32_t classSizeWithHeader = layoutClassSize + sizeof(Il2CppObject);
 
@@ -370,7 +378,7 @@ void ClassFieldLayoutCalculator::CalcClassNotStaticFields(const Il2CppType* type
     bool blittable = true;
     for (FieldLayout& field : fields)
     {
-        if (IsInstanceField(field.type))
+        if (MetadataUtil::IsInstanceField(field.type))
         {
             instanceFields.push_back(&field);
             blittable &= IsBlittable(field.type);
@@ -391,7 +399,7 @@ void ClassFieldLayoutCalculator::CalcClassNotStaticFields(const Il2CppType* type
 
     if (typeDef->flags & TYPE_ATTRIBUTE_EXPLICIT_LAYOUT)
     {
-        IL2CPP_ASSERT(IsValueType(typeDef));
+        IL2CPP_ASSERT(MetadataUtil::IsValueType(typeDef));
         IL2CPP_ASSERT(isCurAssemblyType);
         int32_t instanceSize = IL2CPP_SIZEOF_STRUCT_WITH_NO_INSTANCE_FIELDS + sizeof(Il2CppObject);
         if (layoutClassSize > 0)
@@ -407,7 +415,7 @@ void ClassFieldLayoutCalculator::CalcClassNotStaticFields(const Il2CppType* type
             if (!fieldBlittable && field->offset % PTR_SIZE != 0)
             {
                 TEMP_FORMAT(errMsg, "Type %s is not blittable and has an invalid layout", typeName);
-                RaiseExecutionEngineException(errMsg);
+                utils::ExceptionUtil::RaiseExecutionEngineException(errMsg);
             }
             instanceSize = std::max(instanceSize, field->offset + (int32_t)sa.size);
 
@@ -436,7 +444,7 @@ void ClassFieldLayoutCalculator::CalcClassNotStaticFields(const Il2CppType* type
     {
         uint8_t parentMinimumAligment;
         int32_t parentActualSize = 0;
-        bool isValueType = IsValueType(typeDef);
+        bool isValueType = MetadataUtil::IsValueType(typeDef);
         if (typeDef->parentIndex != kInvalidIndex)
         {
             if (isValueType)
@@ -446,8 +454,8 @@ void ClassFieldLayoutCalculator::CalcClassNotStaticFields(const Il2CppType* type
             }
             else
             {
-                const Il2CppType* parentType = il2cpp::vm::GlobalMetadata::GetIl2CppTypeFromIndex(typeDef->parentIndex);
-                parentType = TryInflateIfNeed(parentType, gc, true);
+                const Il2CppType* parentType = interop::Il2CppApi::GetIl2CppTypeFromIndex(typeDef->parentIndex);
+                parentType = MetadataUtil::TryInflateIfNeed(parentType, &context, true);
                 CalcClassNotStaticFields(parentType);
                 ClassLayoutInfo* parentLayout = GetClassLayoutInfo(parentType);
                 parentActualSize = parentLayout->actualSize;

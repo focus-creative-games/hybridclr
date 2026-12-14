@@ -19,11 +19,11 @@
 // SOFTWARE.
 
 #pragma once
-
 #include "il2cpp-config.h"
 #include "codegen/il2cpp-codegen-metadata.h"
 #include "il2cpp-class-internals.h"
 
+#include "il2cpp-metadata.h"
 #include "vm/Array.h"
 #include "vm/Type.h"
 #include "vm/Runtime.h"
@@ -34,10 +34,6 @@
 
 #include "icalls/mscorlib/System/RuntimeType.h"
 #include "icalls/mscorlib/System/RuntimeTypeHandle.h"
-
-#if !defined(HYBRIDCLR_UNITY_VERSION)
-#error "please run 'HybridCLR/Generate/All' before building"
-#endif
 
 #if IL2CPP_BYTE_ORDER != IL2CPP_LITTLE_ENDIAN
 #error "only support litten endian"
@@ -95,139 +91,6 @@
 #define HYBRIDCLR_METADATA_CALLOC(count, size) il2cpp::vm::MetadataCalloc(count, size)
 #endif
 
-#define HYBRIDCLR_USE_CORECLR_OVERRIDE_EXPLICIT_IMPL 0
-
-namespace hybridclr
-{
-
-extern const char* g_placeHolderAssemblies[];
-
-Il2CppMethodPointer InitAndGetInterpreterDirectlyCallMethodPointerSlow(MethodInfo* method);
-
-inline Il2CppMethodPointer InitAndGetInterpreterDirectlyCallMethodPointer(const MethodInfo* method)
-{
-    Il2CppMethodPointer methodPointer = method->methodPointerCallByInterp;
-    if (methodPointer)
-    {
-        return methodPointer;
-    }
-    if (method->initInterpCallMethodPointer)
-    {
-        return methodPointer;
-    }
-    return InitAndGetInterpreterDirectlyCallMethodPointerSlow(const_cast<MethodInfo*>(method));
-}
-
-inline Il2CppMethodPointer InitAndGetInterpreterDirectlyCallVirtualMethodPointer(const MethodInfo* method)
-{
-    Il2CppMethodPointer methodPointer = method->virtualMethodPointerCallByInterp;
-    if (methodPointer)
-    {
-        return methodPointer;
-    }
-    if (method->initInterpCallMethodPointer)
-    {
-        return methodPointer;
-    }
-    InitAndGetInterpreterDirectlyCallMethodPointerSlow(const_cast<MethodInfo*>(method));
-    return method->virtualMethodPointerCallByInterp;
-}
-
-inline void HYBRIDCLR_SET_WRITE_BARRIER(void** ptr)
-{
-#if HYBRIDCLR_ENABLE_WRITE_BARRIERS
-    il2cpp::gc::GarbageCollector::SetWriteBarrier(ptr);
-#endif
-}
-
-inline void HYBRIDCLR_SET_WRITE_BARRIER(void** ptr, size_t size)
-{
-#if HYBRIDCLR_ENABLE_WRITE_BARRIERS
-    il2cpp::gc::GarbageCollector::SetWriteBarrier(ptr, size);
-#endif
-}
-} // namespace hybridclr
-
-inline bool IS_CLASS_VALUE_TYPE(const Il2CppClass* klass)
-{
-    return klass->byval_arg.valuetype;
-}
-
-inline bool IS_CCTOR_FINISH_OR_NO_CCTOR(const Il2CppClass* klass)
-{
-    return klass->cctor_finished_or_no_cctor;
-}
-
-inline const Il2CppType* GET_METHOD_PARAMETER_TYPE(const Il2CppType* param)
-{
-    return param;
-}
-
-inline uint32_t GET_CUSTOM_ATTRIBUTE_TYPE_RANGE_START(const Il2CppCustomAttributeTypeRange& tr)
-{
-    return tr.startOffset;
-}
-
-inline void SET_IL2CPPTYPE_VALUE_TYPE(Il2CppType& type, bool v)
-{
-    type.valuetype = v;
-}
-
-inline void COPY_IL2CPPTYPE_VALUE_TYPE_FLAG(Il2CppType& dst, const Il2CppType& src)
-{
-    dst.valuetype = src.valuetype;
-}
-
 #define GET_ARRAY_ELEMENT_ADDRESS il2cpp_array_addr_with_size
-#define VALUE_TYPE_METHOD_POINTER_IS_ADJUST_METHOD 0
 
-namespace hybridclr
-{
-
-Il2CppReflectionType* GetReflectionTypeFromName(Il2CppString* name);
-
-inline void ConstructDelegate(Il2CppDelegate* delegate, Il2CppObject* target, const MethodInfo* method)
-{
-    delegate->target = target;
-    delegate->method = method;
-    delegate->invoke_impl = InitAndGetInterpreterDirectlyCallVirtualMethodPointer(method);
-    delegate->invoke_impl_this = target;
-#if HYBRIDCLR_ENABLE_WRITE_BARRIERS
-    if (target)
-    {
-        HYBRIDCLR_SET_WRITE_BARRIER((void**)&delegate->target);
-        HYBRIDCLR_SET_WRITE_BARRIER((void**)&delegate->invoke_impl_this);
-    }
-#endif
-}
-
-inline const MethodInfo* GetGenericVirtualMethod(const MethodInfo* result, const MethodInfo* inflateMethod)
-{
-    return il2cpp::metadata::GenericMethod::GetGenericVirtualMethod(result, inflateMethod);
-}
-
-inline void* GetNulllableDataOffset(void* nullableObj, Il2CppClass* nullableClass)
-{
-    uint32_t field_offset = nullableClass->fields[1].offset - sizeof(Il2CppObject); // offset of value field
-    return (uint8_t*)nullableObj + field_offset;
-}
-
-inline uint8_t* GetNulllableHasValueOffset(void* nullableObj, Il2CppClass* nullableClass)
-{
-    uint32_t field_offset = nullableClass->fields[0].offset - sizeof(Il2CppObject); // offset of has_value field
-    return (uint8_t*)nullableObj + field_offset;
-}
-
-inline Il2CppString* GetKlassFullName(const Il2CppType* type)
-{
-    Il2CppReflectionType* refType = il2cpp::icalls::mscorlib::System::Type::internal_from_handle((intptr_t)type);
-    return il2cpp::icalls::mscorlib::System::RuntimeType::getFullName((Il2CppReflectionRuntimeType*)refType, false, false);
-}
-
-inline std::string GetKlassFullName2(const Il2CppType* type)
-{
-    Il2CppReflectionType* refType = il2cpp::icalls::mscorlib::System::Type::internal_from_handle((intptr_t)type);
-    return il2cpp::icalls::mscorlib::System::RuntimeType::getFullName2((Il2CppReflectionRuntimeType*)refType, false, false);
-}
-
-} // namespace hybridclr
+#define HYBRIDCLR_USE_CORECLR_OVERRIDE_EXPLICIT_IMPL 0

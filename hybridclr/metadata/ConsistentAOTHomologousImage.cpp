@@ -19,7 +19,9 @@
 // SOFTWARE.
 
 #include "ConsistentAOTHomologousImage.h"
+#include "MethodBodyHolder.h"
 
+#include "il2cpp-metadata.h"
 #include "vm/MetadataLock.h"
 #include "vm/GlobalMetadata.h"
 #include "vm/Class.h"
@@ -27,6 +29,8 @@
 #include "vm/Exception.h"
 #include "vm/MetadataCache.h"
 #include "metadata/GenericMetadata.h"
+#include "../utils/ExceptionUtil.h"
+#include "../interop/MetadataCompat.h"
 
 namespace hybridclr
 {
@@ -45,17 +49,18 @@ void ConsistentAOTHomologousImage::InitTypes()
     const Table& typeDefTb = _rawImage->GetTable(TableType::TYPEDEF);
     uint32_t typeCount = typeDefTb.rowNum;
     _il2cppTypeForTypeDefs.resize(typeCount);
-    _typeDefs.resize(typeCount);
+    _typeHandles.resize(typeCount);
 
     Il2CppImage* image = _targetAssembly->image;
     // if (image->typeCount != typeCount)
     //{
-    //	RaiseExecutionEngineException("image metadata not match");
+    //	utils::ExceptionUtil::RaiseExecutionEngineException("image metadata not match");
     // }
     for (uint32_t index = 0; index < image->typeCount; index++)
     {
-        Il2CppTypeDefinition* typeDef = (Il2CppTypeDefinition*)il2cpp::vm::MetadataCache::GetAssemblyTypeHandle(image, index);
-        uint32_t rowIndex = DecodeTokenRowIndex(typeDef->token);
+        Il2CppMetadataTypeHandle typeHandle = il2cpp::vm::MetadataCache::GetAssemblyTypeHandle(image, index);
+        HYBRIDCLR_DECODE_TYPE_DEFINITION_FROM_HANDLE(typeDef, typeHandle);
+        uint32_t rowIndex = TokenUtil::DecodeTokenRowIndex(typeDef->token);
         IL2CPP_ASSERT(rowIndex > 0);
         if (rowIndex > typeCount)
         {
@@ -63,21 +68,21 @@ void ConsistentAOTHomologousImage::InitTypes()
         }
         TbTypeDef data = _rawImage->ReadTypeDef(rowIndex);
         uint32_t typeIndex = rowIndex - 1;
-        _typeDefs[typeIndex] = typeDef;
-        const Il2CppType* il2cppType = il2cpp::vm::GlobalMetadata::GetIl2CppTypeFromIndex(typeDef->byvalTypeIndex);
+        _typeHandles[typeIndex] = typeHandle;
+        const Il2CppType* il2cppType = interop::Il2CppApi::GetIl2CppTypeFromIndex(typeDef->byvalTypeIndex);
         _il2cppTypeForTypeDefs[typeIndex] = il2cppType;
 
         const char* name1 = _rawImage->GetStringFromRawIndex(data.typeName);
-        const char* name2 = il2cpp::vm::GlobalMetadata::GetStringFromIndex(typeDef->nameIndex);
+        const char* name2 = interop::Il2CppApi::GetCStringFromIndex(typeDef->nameIndex);
         if (std::strcmp(name1, name2))
         {
-            RaiseExecutionEngineException("metadata type not match");
+            utils::ExceptionUtil::RaiseExecutionEngineException("metadata type not match");
         }
         const char* namespaze1 = _rawImage->GetStringFromRawIndex(data.typeNamespace);
-        const char* namespaze2 = il2cpp::vm::GlobalMetadata::GetStringFromIndex(typeDef->namespaceIndex);
+        const char* namespaze2 = interop::Il2CppApi::GetCStringFromIndex(typeDef->namespaceIndex);
         if (std::strcmp(namespaze1, namespaze2))
         {
-            RaiseExecutionEngineException("metadata type not match");
+            utils::ExceptionUtil::RaiseExecutionEngineException("metadata type not match");
         }
     }
 }
@@ -85,25 +90,39 @@ void ConsistentAOTHomologousImage::InitTypes()
 void ConsistentAOTHomologousImage::InitMethods()
 {
     const Table& methodTb = _rawImage->GetTable(TableType::METHOD);
-    _methodDefs.resize(methodTb.rowNum);
+    _methodHandles.resize(methodTb.rowNum);
 
-    for (Il2CppTypeDefinition* type : _typeDefs)
+    for (Il2CppMetadataTypeHandle typeHandle : _typeHandles)
     {
-        for (uint16_t i = 0; i < type->method_count; i++)
+        if (typeHandle == nullptr)
+            continue;
+        HYBRIDCLR_DECODE_TYPE_DEFINITION_FROM_HANDLE(typeDef, typeHandle);
+        for (uint16_t i = 0; i < typeDef->method_count; i++)
         {
-            const Il2CppMethodDefinition* methodDef = il2cpp::vm::GlobalMetadata::GetMethodDefinitionFromIndex(type->methodStart + i);
-            uint32_t rowIndex = DecodeTokenRowIndex(methodDef->token);
+#if HYBRIDCLR_UNITY_6000_7_X_OR_NEWER
+            const auto method = interop::Il2CppApi::GetAOTMethodInfo(_targetAssembly->image, typeHandle, i);
+            const auto methodHandle = method.handle;
+            uint32_t rowIndex = TokenUtil::DecodeTokenRowIndex(method.token);
+            if (rowIndex == 0 || rowIndex > methodTb.rowNum)
+                continue;
+            const char* methodName = method.name;
+#else
+            MethodIndex encodedMethodIndex = typeDef->methodStart + i;
+            Il2CppMetadataMethodDefinitionHandle methodHandle = interop::Il2CppApi::GetMethodHandleFromIndex(encodedMethodIndex);
+            HYBRIDCLR_DECODE_METHOD_DEFINITION_FROM_HANDLE(methodDef, methodHandle);
+            uint32_t rowIndex = TokenUtil::DecodeTokenRowIndex(methodDef->token);
+            const char* methodName = interop::Il2CppApi::GetCStringFromIndex(methodDef->nameIndex);
+#endif
             IL2CPP_ASSERT(rowIndex > 0 && rowIndex <= methodTb.rowNum);
             uint32_t methodIndex = rowIndex - 1;
-            IL2CPP_ASSERT(_methodDefs[methodIndex] == nullptr);
-            _methodDefs[methodIndex] = methodDef;
+            IL2CPP_ASSERT(_methodHandles[methodIndex] == nullptr);
+            _methodHandles[methodIndex] = methodHandle;
 
             TbMethod methodData = _rawImage->ReadMethod(rowIndex);
             const char* name1 = _rawImage->GetStringFromRawIndex(methodData.name);
-            const char* name2 = il2cpp::vm::GlobalMetadata::GetStringFromIndex(methodDef->nameIndex);
-            if (std::strcmp(name1, name2))
+            if (std::strcmp(name1, methodName))
             {
-                RaiseExecutionEngineException("metadata method not match");
+                utils::ExceptionUtil::RaiseExecutionEngineException("metadata method not match");
             }
         }
     }
@@ -114,28 +133,35 @@ void ConsistentAOTHomologousImage::InitFields()
     const Table& fieldTb = _rawImage->GetTable(TableType::FIELD);
     _fields.resize(fieldTb.rowNum);
 
-    for (size_t i = 0; i < _typeDefs.size(); i++)
+    for (size_t i = 0; i < _typeHandles.size(); i++)
     {
-        Il2CppTypeDefinition* type = _typeDefs[i];
-        for (uint16_t j = 0; j < type->field_count; j++)
+        Il2CppMetadataTypeHandle typeHandle = _typeHandles[i];
+        if (typeHandle == nullptr)
+            continue;
+        HYBRIDCLR_DECODE_TYPE_DEFINITION_FROM_HANDLE(typeDef, typeHandle);
+        for (uint16_t j = 0; j < typeDef->field_count; j++)
         {
-            const Il2CppFieldDefinition* fieldDef = il2cpp::vm::GlobalMetadata::GetFieldDefinitionFromTypeDefAndFieldIndex(type, j);
-            uint32_t rowIndex = DecodeTokenRowIndex(fieldDef->token);
-            IL2CPP_ASSERT(rowIndex > 0);
-            uint32_t fieldIndex = rowIndex - 1;
-            IL2CPP_ASSERT(_fields[fieldIndex].fieldDef == nullptr);
-            if (rowIndex >= fieldTb.rowNum)
-            {
+            FieldIndex encodedFieldIndex = typeDef->fieldStart + j;
+#if HYBRIDCLR_UNITY_6000_7_X_OR_NEWER
+            const auto field = interop::Il2CppApi::GetAOTFieldInfo(_targetAssembly->image, encodedFieldIndex);
+            uint32_t rowIndex = TokenUtil::DecodeTokenRowIndex(field.token);
+            const char* fieldName = field.name;
+#else
+            const Il2CppFieldDefinition fieldDef = interop::Il2CppApi::GetFieldDefinitionFromIndex(encodedFieldIndex);
+            uint32_t rowIndex = TokenUtil::DecodeTokenRowIndex(fieldDef.token);
+            const char* fieldName = interop::Il2CppApi::GetCStringFromIndex(fieldDef.nameIndex);
+#endif
+            if (rowIndex == 0 || rowIndex > fieldTb.rowNum)
                 continue;
-            }
-            _fields[fieldIndex] = {(uint32_t)i, fieldDef};
+            uint32_t fieldIndex = rowIndex - 1;
+            IL2CPP_ASSERT(_fields[fieldIndex].fieldIndex == 0);
+            _fields[fieldIndex] = {(uint32_t)i, (TypeFieldIndex)j};
 
             TbField fieldData = _rawImage->ReadField(rowIndex);
             const char* name1 = _rawImage->GetStringFromRawIndex(fieldData.name);
-            const char* name2 = il2cpp::vm::GlobalMetadata::GetStringFromIndex(fieldDef->nameIndex);
-            if (std::strcmp(name1, name2))
+            if (std::strcmp(name1, fieldName))
             {
-                RaiseExecutionEngineException("metadata field not match");
+                utils::ExceptionUtil::RaiseExecutionEngineException("metadata field not match");
             }
         }
     }
@@ -143,12 +169,14 @@ void ConsistentAOTHomologousImage::InitFields()
 
 MethodBody* ConsistentAOTHomologousImage::GetMethodBody(uint32_t token)
 {
-    uint32_t rowIndex = DecodeTokenRowIndex(token);
+    uint32_t rowIndex = TokenUtil::DecodeTokenRowIndex(token);
     IL2CPP_ASSERT(rowIndex > 0);
     TbMethod methodData = _rawImage->ReadMethod(rowIndex);
     MethodBody* body = new (HYBRIDCLR_MALLOC_ZERO(sizeof(MethodBody))) MethodBody();
-    ReadMethodBody(*_methodDefs[rowIndex - 1], methodData, *body);
-    return body;
+    MethodBodyHolder holder(body);
+    HYBRIDCLR_DECODE_METHOD_DEFINITION_FROM_HANDLE(methodDef, _methodHandles[rowIndex - 1]);
+    ReadMethodBody(*methodDef, methodData, *body);
+    return holder.release();
 }
 
 const Il2CppType* ConsistentAOTHomologousImage::GetIl2CppTypeFromRawTypeDefIndex(uint32_t index)
@@ -157,21 +185,22 @@ const Il2CppType* ConsistentAOTHomologousImage::GetIl2CppTypeFromRawTypeDefIndex
     return _il2cppTypeForTypeDefs[index];
 }
 
-Il2CppGenericContainer* ConsistentAOTHomologousImage::GetGenericContainerByRawIndex(uint32_t index)
+Il2CppMetadataGenericContainerHandle ConsistentAOTHomologousImage::GetGenericContainerByRawIndex(uint32_t index)
 {
-    return (Il2CppGenericContainer*)il2cpp::vm::GlobalMetadata::GetGenericContainerFromIndex(index);
+    return interop::Il2CppApi::GetGenericContainerHandleFromIndex(index);
 }
 
-Il2CppGenericContainer* ConsistentAOTHomologousImage::GetGenericContainerByTypeDefRawIndex(int32_t typeDefIndex)
+Il2CppMetadataGenericContainerHandle ConsistentAOTHomologousImage::GetGenericContainerByTypeDefRawIndex(int32_t typeDefIndex)
 {
-    Il2CppTypeDefinition* type = (Il2CppTypeDefinition*)il2cpp::vm::GlobalMetadata::GetTypeHandleFromIndex(typeDefIndex);
-    return (Il2CppGenericContainer*)il2cpp::vm::GlobalMetadata::GetGenericContainerFromIndex(type->genericContainerIndex);
+    Il2CppMetadataTypeHandle typeHandle = il2cpp::vm::GlobalMetadata::GetTypeHandleFromIndex(typeDefIndex);
+    HYBRIDCLR_DECODE_TYPE_DEFINITION_FROM_HANDLE(typeDef, typeHandle);
+    return interop::Il2CppApi::GetGenericContainerHandleFromIndex(typeDef->genericContainerIndex);
 }
 
-const Il2CppMethodDefinition* ConsistentAOTHomologousImage::GetMethodDefinitionFromRawIndex(uint32_t index)
+Il2CppMetadataMethodDefinitionHandle ConsistentAOTHomologousImage::GetMethodHandleFromRawIndex(uint32_t index)
 {
-    IL2CPP_ASSERT((size_t)index < _methodDefs.size());
-    return _methodDefs[index];
+    IL2CPP_ASSERT((size_t)index < _methodHandles.size());
+    return _methodHandles[index];
 }
 
 void ConsistentAOTHomologousImage::ReadFieldRefInfoFromFieldDefToken(uint32_t rowIndex, FieldRefInfo& ret)
@@ -179,7 +208,7 @@ void ConsistentAOTHomologousImage::ReadFieldRefInfoFromFieldDefToken(uint32_t ro
     IL2CPP_ASSERT(rowIndex > 0);
     AOTFieldData& fd = _fields[rowIndex - 1];
     ret.containerType = _il2cppTypeForTypeDefs[fd.typeDefIndex];
-    ret.field = fd.fieldDef;
+    ret.fieldIndex = fd.fieldIndex;
 }
 } // namespace metadata
 } // namespace hybridclr

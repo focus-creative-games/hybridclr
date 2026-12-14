@@ -685,6 +685,8 @@ extern OpCodeInfo g_opcodeInfos[(int)OpcodeEnum::__Count];
 
 const OpCodeInfo* DecodeOpCodeInfo(const byte*& ip, const byte* end);
 
-uint32_t GetOpCodeSize(const byte*& ip, const OpCodeInfo* opCodeInfo);
+// ip points at the final opcode byte (after DecodeOpCodeInfo consumes 0xFE).
+// Returns zero for an incomplete operand or switch table; never reads past end.
+uint32_t GetOpCodeSize(const byte* ip, const byte* end, const OpCodeInfo* opCodeInfo);
 } // namespace metadata
 } // namespace hybridclr

@@ -19,7 +19,6 @@
 // SOFTWARE.
 
 #pragma once
-
 #include "../CommonDef.h"
 
 #include "InterpreterImage.h"
@@ -36,6 +35,8 @@ class Assembly
     static void InitializePlaceHolderAssemblies();
     static Il2CppAssembly* LoadFromBytes(const void* assemblyData, uint64_t length, const void* rawSymbolStoreBytes, uint64_t rawSymbolStoreLength);
     static LoadImageErrorCode LoadMetadataForAOTAssembly(const void* dllBytes, uint32_t dllSize, HomologousImageMode mode);
+
+    static Image* GetUnderlyingInterpreterImage(const MethodInfo* method);
 
   private:
     static Il2CppAssembly* Create(const byte* assemblyData, uint64_t length, const byte* rawSymbolStoreBytes, uint64_t rawSymbolStoreLength);

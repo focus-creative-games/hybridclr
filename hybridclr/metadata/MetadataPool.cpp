@@ -20,12 +20,17 @@
 
 #include "MetadataPool.h"
 
+#include "il2cpp-api-types.h"
+#include "il2cpp-blob.h"
+#include "il2cpp-config.h"
 #include "utils/MemoryPool.h"
+#include "utils/Il2CppHashSet.h"
 #include "vm/MetadataAlloc.h"
 #include "vm/MetadataLock.h"
-#include "vm/GlobalMetadata.h"
 
-#include "MetadataModule.h"
+#include "../interop/Il2CppApi.h"
+#include "../interop/MetadataCompat.h"
+#include "../profiler/Profiler.h"
 
 namespace hybridclr
 {
@@ -252,8 +257,8 @@ static void InitMetadataPool()
     {
         Il2CppType& type = s_primitiveTypes[i];
         type.type = (Il2CppTypeEnum)i;
-        bool isValueType = i != IL2CPP_TYPE_OBJECT && i != IL2CPP_TYPE_STRING && i != IL2CPP_TYPE_VOID;
-        SET_IL2CPPTYPE_VALUE_TYPE(type, isValueType);
+        bool isValueType = i != IL2CPP_TYPE_OBJECT && i != IL2CPP_TYPE_STRING && i != IL2CPP_TYPE_VOID && i != IL2CPP_TYPE_CLASS;
+        type.valuetype = isValueType;
 
         Il2CppType& byRefType = s_byRefPrimitiveTypes[i];
         byRefType.type = (Il2CppTypeEnum)i;
@@ -265,10 +270,7 @@ static void InitMetadataPool()
 
 static const Il2CppType* TryGetPrimitiveType(const Il2CppType& originalType)
 {
-    if (!s_initializedMetadataPool)
-    {
-        InitMetadataPool();
-    }
+    IL2CPP_ASSERT(s_initializedMetadataPool);
     if (originalType.attrs || originalType.num_mods || originalType.pinned)
     {
         return nullptr;
@@ -293,22 +295,31 @@ static const Il2CppType* TryGetPrimitiveType(const Il2CppType& originalType)
     case IL2CPP_TYPE_I:
     case IL2CPP_TYPE_U:
     case IL2CPP_TYPE_OBJECT:
-        return originalType.byref ? s_byRefPrimitiveTypes + (int)type : s_primitiveTypes + (int)type;
+        return (originalType.byref ? s_byRefPrimitiveTypes : s_primitiveTypes) + (int)type;
     case IL2CPP_TYPE_VALUETYPE:
     case IL2CPP_TYPE_CLASS:
     {
-        const Il2CppTypeDefinition* typeDef = (const Il2CppTypeDefinition*)originalType.data.typeHandle;
-        if (typeDef)
+        Il2CppMetadataTypeHandle typeHandle = originalType.data.typeHandle;
+        if (typeHandle == nullptr)
         {
-            if (originalType.byref)
-            {
-            }
-            else
-            {
-                return il2cpp::vm::GlobalMetadata::GetIl2CppTypeFromIndex(typeDef->byvalTypeIndex);
-            }
+            return (originalType.byref ? s_byRefPrimitiveTypes : s_primitiveTypes) + (int)type;
         }
-        return nullptr;
+        if (!originalType.byref)
+        {
+            HYBRIDCLR_DECODE_TYPE_DEFINITION_FROM_HANDLE(typeDef, originalType.data.typeHandle);
+            return interop::Il2CppApi::GetIl2CppTypeFromIndex(typeDef->byvalTypeIndex);
+        }
+        else
+        {
+#if HYBRIDCLR_UNITY_6000_3_X_OR_NEWER
+            Il2CppClass* klass = interop::Il2CppApi::GetTypeInfoFromHandle_OnlyCached(originalType.data.typeHandle);
+            if (klass)
+            {
+                return &klass->this_arg;
+            }
+#endif
+            return nullptr;
+        }
     }
     default:
         return nullptr;
@@ -317,12 +328,18 @@ static const Il2CppType* TryGetPrimitiveType(const Il2CppType& originalType)
 
 void MetadataPool::Initialize()
 {
-    // InitMetadataPool();
+    //InitMetadataPool();
 }
 
 static bool NeedCache(const Il2CppType& originalType)
 {
     Il2CppTypeEnum type = originalType.type;
+    if (type == IL2CPP_TYPE_ARRAY)
+    {
+        return false;
+    }
+    return true;
+/*
     switch (type)
     {
     case IL2CPP_TYPE_VOID:
@@ -349,11 +366,15 @@ static bool NeedCache(const Il2CppType& originalType)
     case IL2CPP_TYPE_VALUETYPE:
     case IL2CPP_TYPE_CLASS:
     {
+        return true;
         return originalType.data.typeHandle == nullptr;
     }
+    case IL2CPP_TYPE_GENERICINST:
+        return true;
     default:
         return false;
     }
+*/
 }
 
 static Il2CppType* DeepCloneIl2CppType(const Il2CppType& type)
@@ -366,9 +387,16 @@ static Il2CppType* DeepCloneIl2CppType(const Il2CppType& type)
 
 const Il2CppType* MetadataPool::GetPooledIl2CppType(const Il2CppType& type)
 {
+    HYBRIDCLR_INTERNAL_PROFILER_ADD_MONOTONIC(profiler::CounterId::GetPooledIl2CppTypeCount, 1);
+
+    if (!s_initializedMetadataPool)
+    {
+        InitMetadataPool();
+    }
     const Il2CppType* pooledType = TryGetPrimitiveType(type);
     if (pooledType)
     {
+        HYBRIDCLR_INTERNAL_PROFILER_ADD_MONOTONIC(profiler::CounterId::Il2CppTypePrimitiveHit, 1);
         return pooledType;
     }
 
@@ -378,27 +406,31 @@ const Il2CppType* MetadataPool::GetPooledIl2CppType(const Il2CppType& type)
     {
         auto it = s_Il2CppTypePool->find(&type);
         if (it != s_Il2CppTypePool->end())
+        {
+            HYBRIDCLR_INTERNAL_PROFILER_ADD_MONOTONIC(profiler::CounterId::Il2CppTypePoolCacheHit, 1);
             return *it;
+        }
     }
     Il2CppType* newType = DeepCloneIl2CppType(type);
     if (needCache)
     {
         auto ret = s_Il2CppTypePool->insert(newType);
         IL2CPP_ASSERT(ret.second);
+        HYBRIDCLR_INTERNAL_PROFILER_ADD_GAUGE(profiler::CounterId::Il2CppTypePoolCount, 1);
     }
-    return newType;
-}
-
-Il2CppType* MetadataPool::ShallowCloneIl2CppType(const Il2CppType* type)
-{
-    Il2CppType* newType = MetadataMallocT<Il2CppType>();
-    *newType = *type;
-
+    else
+    {
+        HYBRIDCLR_INTERNAL_PROFILER_ADD_MONOTONIC(profiler::CounterId::Il2CppTypeUncachedAlloc, 1);
+    }
     return newType;
 }
 
 const Il2CppArrayType* MetadataPool::GetPooledIl2CppArrayType(const Il2CppType* elementType, uint32_t rank)
 {
+    if (!s_initializedMetadataPool)
+    {
+        InitMetadataPool();
+    }
     Il2CppArrayType type = {};
     type.etype = elementType;
     type.rank = rank;
@@ -419,6 +451,7 @@ const Il2CppArrayType* MetadataPool::GetPooledIl2CppArrayType(const Il2CppType* 
     {
         auto ret = s_Il2CppArrayTypePool->insert(newType);
         IL2CPP_ASSERT(ret.second);
+        HYBRIDCLR_INTERNAL_PROFILER_ADD_GAUGE(profiler::CounterId::Il2CppArrayTypePoolCount, 1);
     }
     return newType;
 }

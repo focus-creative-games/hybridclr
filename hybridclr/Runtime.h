@@ -19,7 +19,6 @@
 // SOFTWARE.
 
 #pragma once
-
 #include "CommonDef.h"
 
 namespace hybridclr

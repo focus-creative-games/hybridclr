@@ -22,13 +22,11 @@
 
 #include "codegen/il2cpp-codegen.h"
 #include "vm/InternalCalls.h"
-#include "vm/Array.h"
-#include "vm/Exception.h"
-#include "vm/Class.h"
 
-#include "metadata/MetadataModule.h"
-#include "metadata/MetadataUtil.h"
-#include "interpreter/InterpreterModule.h"
+#include "./metadata/Assembly.h"
+#include "./metadata/PreJit.h"
+#include "./utils/ExceptionUtil.h"
+
 #include "RuntimeConfig.h"
 
 namespace hybridclr
@@ -47,87 +45,30 @@ int32_t RuntimeApi::LoadMetadataForAOTAssembly(Il2CppArray* dllBytes, int32_t mo
 {
     if (!dllBytes)
     {
-        il2cpp::vm::Exception::RaiseNullReferenceException();
+        utils::ExceptionUtil::RaiseArgumentNullException("dllBytes");
     }
-    return (int32_t)hybridclr::metadata::Assembly::LoadMetadataForAOTAssembly(
-        il2cpp::vm::Array::GetFirstElementAddress(dllBytes), il2cpp::vm::Array::GetByteLength(dllBytes), (hybridclr::metadata::HomologousImageMode)mode);
+    return (int32_t)metadata::Assembly::LoadMetadataForAOTAssembly(il2cpp::vm::Array::GetFirstElementAddress(dllBytes),
+                                                                   il2cpp::vm::Array::GetByteLength(dllBytes), (metadata::HomologousImageMode)mode);
 }
 
 int32_t RuntimeApi::GetRuntimeOption(int32_t optionId)
 {
-    return hybridclr::RuntimeConfig::GetRuntimeOption((hybridclr::RuntimeOptionId)optionId);
+    return RuntimeConfig::GetRuntimeOption((RuntimeOptionId)optionId);
 }
 
 void RuntimeApi::SetRuntimeOption(int32_t optionId, int32_t value)
 {
-    hybridclr::RuntimeConfig::SetRuntimeOption((hybridclr::RuntimeOptionId)optionId, value);
+    RuntimeConfig::SetRuntimeOption((RuntimeOptionId)optionId, value);
 }
-
-int32_t PreJitMethod0(const MethodInfo* methodInfo);
 
 int32_t RuntimeApi::PreJitClass(Il2CppReflectionType* type)
 {
-    if (metadata::HasNotInstantiatedGenericType(type->type))
-    {
-        return false;
-    }
-    Il2CppClass* klass = il2cpp::vm::Class::FromIl2CppType(type->type, false);
-    if (!klass)
-    {
-        return false;
-    }
-    metadata::Image* image = metadata::MetadataModule::GetImage(klass->image);
-    if (!image)
-    {
-        image = (metadata::Image*)hybridclr::metadata::AOTHomologousImage::FindImageByAssembly(klass->rank ? il2cpp_defaults.corlib->assembly
-                                                                                                           : klass->image->assembly);
-        if (!image)
-        {
-            return false;
-        }
-    }
-    // The class may exist before its method table has been initialized.
-    il2cpp::vm::Class::SetupMethods(klass);
-    for (uint16_t i = 0; i < klass->method_count; i++)
-    {
-        const MethodInfo* methodInfo = klass->methods[i];
-        PreJitMethod0(methodInfo);
-    }
-    return true;
-}
-
-int32_t PreJitMethod0(const MethodInfo* methodInfo)
-{
-    if (!methodInfo->isInterpterImpl)
-    {
-        return false;
-    }
-    if (methodInfo->klass->is_generic)
-    {
-        return false;
-    }
-    if (!methodInfo->is_inflated)
-    {
-        if (methodInfo->is_generic)
-        {
-            return false;
-        }
-    }
-    else
-    {
-        const Il2CppGenericMethod* genericMethod = methodInfo->genericMethod;
-        if (metadata::HasNotInstantiatedGenericType(genericMethod->context.class_inst) ||
-            metadata::HasNotInstantiatedGenericType(genericMethod->context.method_inst))
-        {
-            return false;
-        }
-    }
-
-    return interpreter::InterpreterModule::GetInterpMethodInfo(methodInfo) != nullptr;
+    return metadata::PreJit::PreJitClass(type);
 }
 
 int32_t RuntimeApi::PreJitMethod(Il2CppReflectionMethod* method)
 {
-    return PreJitMethod0(method->method);
+    return metadata::PreJit::PreJitMethod(method);
 }
+
 } // namespace hybridclr

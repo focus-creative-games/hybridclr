@@ -19,8 +19,7 @@
 // SOFTWARE.
 
 #pragma once
-
-#include "MetadataUtil.h"
+#include "../utils/ByteOrder.h"
 
 namespace hybridclr
 {
@@ -52,7 +51,7 @@ class MetadataReader
 
     int16_t ReadInt16()
     {
-        int16_t value = GetI2LittleEndian(_data);
+        int16_t value = utils::ByteOrder::GetI2LittleEndian(_data);
         _data += 2;
         return value;
     }
@@ -69,35 +68,35 @@ class MetadataReader
 
     uint16_t ReadUInt16()
     {
-        uint16_t value = GetU2LittleEndian(_data);
+        uint16_t value = utils::ByteOrder::GetU2LittleEndian(_data);
         _data += 2;
         return value;
     }
 
     int32_t ReadInt32()
     {
-        int32_t value = GetI4LittleEndian(_data);
+        int32_t value = utils::ByteOrder::GetI4LittleEndian(_data);
         _data += 4;
         return value;
     }
 
     uint32_t ReadUInt32()
     {
-        uint32_t value = GetU4LittleEndian(_data);
+        uint32_t value = utils::ByteOrder::GetU4LittleEndian(_data);
         _data += 4;
         return value;
     }
 
     int64_t ReadInt64()
     {
-        int64_t value = GetI8LittleEndian(_data);
+        int64_t value = utils::ByteOrder::GetI8LittleEndian(_data);
         _data += 8;
         return value;
     }
 
     uint64_t ReadUInt64()
     {
-        uint64_t value = GetU8LittleEndian(_data);
+        uint64_t value = utils::ByteOrder::GetU8LittleEndian(_data);
         _data += 8;
         return value;
     }

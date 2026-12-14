@@ -19,10 +19,13 @@
 // SOFTWARE.
 
 #pragma once
-
 #include <vector>
 
+#include "TokenUtil.h"
+#include "MetadataIndex.h"
 #include "MetadataUtil.h"
+#include "MemberResolve.h"
+#include "utils/Il2CppHashMap.h"
 
 namespace hybridclr
 {
@@ -64,6 +67,7 @@ struct FieldLayoutData
     int32_t classSize;
     int32_t actualClassSize;
     int32_t nativeSize;
+
     uint8_t minimumAlignment;
 };
 

@@ -19,14 +19,20 @@
 // SOFTWARE.
 
 #pragma once
-
+#include "il2cpp-api-types.h"
+#include "il2cpp-metadata.h"
+#include "vm/GlobalMetadataFileInternals.h"
 #include <unordered_map>
 
 #include "metadata/CustomAttributeDataReader.h"
 #include "CustomAttributeDataWriter.h"
 
 #include "Image.h"
+#include "MethodBodyHolder.h"
+#include "PeImageLoader.h"
 #include "CustomAttributeDataWriter.h"
+#include "../utils/ExceptionUtil.h"
+#include "MetadataIndex.h"
 
 namespace hybridclr
 {
@@ -69,7 +75,7 @@ struct PropertyDetail
     uint32_t signatureBlobIndex;
     uint32_t getterMethodIndex; // start from 1;
     uint32_t setterMethodIndex;
-    const Il2CppTypeDefinition* declaringType;
+    Il2CppMetadataTypeHandle declaringType;
     Il2CppPropertyDefinition il2cppDefinition;
 };
 
@@ -81,6 +87,8 @@ struct EventDetail
     uint32_t addMethodIndex;    // start from 1
     uint32_t removeMethodIndex; // start from 1
     uint32_t fireMethodIndex;   // start from 1;
+    Il2CppMetadataTypeHandle declaringType;
+    Il2CppEventDefinition il2cppDefinition;
 };
 
 struct CustomAttribute
@@ -126,6 +134,38 @@ class InterpreterImage : public Image
         return s_images[imageIndex];
     }
 
+    static InterpreterImage* GetImage(const Il2CppImage* image)
+    {
+        return GetImage(MetadataIndex::DecodeImageIndex(image->token));
+    }
+
+    static InterpreterImage* GetImage(const Il2CppClass* klass)
+    {
+        return GetImage(klass->image);
+    }
+
+    static InterpreterImage* GetImage(Il2CppMetadataTypeHandle typeHandle)
+    {
+        const Il2CppTypeDefinition* typeDef = (const Il2CppTypeDefinition*)typeHandle;
+        return GetImage(MetadataIndex::DecodeImageIndex(typeDef->byvalTypeIndex));
+    }
+
+    static InterpreterImage* GetImage(Il2CppMetadataMethodDefinitionHandle methodHandle)
+    {
+        const Il2CppMethodDefinition* method = (const Il2CppMethodDefinition*)methodHandle;
+        return GetImage(MetadataIndex::DecodeImageIndex(method->nameIndex));
+    }
+
+    static InterpreterImage* GetImage(const MethodInfo* method)
+    {
+        return GetImage(method->klass->image);
+    }
+
+    static InterpreterImage* GetImageByEncodedIndex(uint32_t encodedIndex)
+    {
+        return GetImage(MetadataIndex::DecodeImageIndex(encodedIndex));
+    }
+
   private:
     static InterpreterImage* s_images[kMaxMetadataImageCount];
 
@@ -140,7 +180,7 @@ class InterpreterImage : public Image
     {
         if (_inited)
         {
-            RaiseExecutionEngineException("image can't be inited again");
+            utils::ExceptionUtil::RaiseExecutionEngineException("image can't be inited again");
         }
         _inited = true;
         LoadImageErrorCode err = InitRawImage(imageData, length);
@@ -148,12 +188,11 @@ class InterpreterImage : public Image
         {
             return err;
         }
-        err = _rawImage->Load(imageData, length);
-        if (err != LoadImageErrorCode::OK)
+        if (!PeImageLoader::Load(*_rawImage, imageData, length))
         {
             delete _rawImage;
             _rawImage = nullptr;
-            return err;
+            return LoadImageErrorCode::BAD_IMAGE;
         }
         return LoadImageErrorCode::OK;
     }
@@ -175,41 +214,43 @@ class InterpreterImage : public Image
 
     uint32_t EncodeWithIndex(uint32_t rawIndex) const
     {
-        return EncodeImageAndMetadataIndex(_index, rawIndex);
+        return MetadataIndex::EncodeImageAndMetadataIndex(_index, rawIndex);
     }
 
     uint32_t EncodeWithIndexExcept0(uint32_t rawIndex) const
     {
-        return rawIndex != 0 ? EncodeImageAndMetadataIndex(_index, rawIndex) : 0;
+        return rawIndex != 0 ? MetadataIndex::EncodeImageAndMetadataIndex(_index, rawIndex) : 0;
     }
 
     MethodBody* GetMethodBody(uint32_t token) override
     {
-        IL2CPP_ASSERT(DecodeTokenTableType(token) == TableType::METHOD);
-        uint32_t rowIndex = DecodeTokenRowIndex(token);
+        IL2CPP_ASSERT(TokenUtil::DecodeTokenTableType(token) == TableType::METHOD);
+        uint32_t rowIndex = TokenUtil::DecodeTokenRowIndex(token);
         IL2CPP_ASSERT(rowIndex > 0 && rowIndex <= (uint32_t)_methodDefines.size());
 
         const Il2CppMethodDefinition* methodDef = &_methodDefines[rowIndex - 1];
-        bool isGenericMethod = methodDef->genericContainerIndex != kGenericContainerIndexInvalid ||
-                               _typesDefines[DecodeMetadataIndex(methodDef->declaringType)].genericContainerIndex != kGenericContainerIndexInvalid;
+        bool isGenericMethod =
+            methodDef->genericContainerIndex != kGenericContainerIndexInvalid ||
+            _typesDefines[MetadataIndex::DecodeMetadataIndex(methodDef->declaringType)].genericContainerIndex != kGenericContainerIndexInvalid;
 
         TbMethod methodData = _rawImage->ReadMethod(rowIndex);
         MethodBody* resultMethodBody = new (HYBRIDCLR_MALLOC_ZERO(sizeof(MethodBody))) MethodBody();
+        MethodBodyHolder holder(resultMethodBody);
         ReadMethodBody(*methodDef, methodData, *resultMethodBody);
-        return resultMethodBody;
+        return holder.release();
     }
 
     // type index start from 0, difference with table index...
-    Il2CppMetadataTypeHandle GetAssemblyTypeHandleFromRawIndex(AssemblyTypeIndex index) const
+    Il2CppMetadataTypeHandle GetTypeHandleFromRawIndex(AssemblyTypeIndex index) const
     {
-        IL2CPP_ASSERT(DecodeImageIndex(index) == 0);
+        IL2CPP_ASSERT(MetadataIndex::DecodeImageIndex(index) == 0);
         IL2CPP_ASSERT(index >= 0 && (size_t)index < _typesDefines.size());
         return (Il2CppMetadataTypeHandle)&_typesDefines[index];
     }
 
     Il2CppMetadataTypeHandle GetAssemblyExportedTypeHandleFromRawIndex(AssemblyTypeIndex index);
 
-    const Il2CppTypeDefinitionSizes* GetTypeDefinitionSizesFromRawIndex(TypeDefinitionIndex index)
+    const Il2CppTypeDefinitionSizes* GetTypeDefinitionSizesFromRawIndex(TypeDefinitionIndex index) const
     {
         IL2CPP_ASSERT((size_t)index < _typeDetails.size());
         return &_typeDetails[index].typeSizes;
@@ -217,30 +258,29 @@ class InterpreterImage : public Image
 
     const char* GetStringFromRawIndex(StringIndex index) const
     {
-        IL2CPP_ASSERT(DecodeImageIndex(index) == 0);
+        IL2CPP_ASSERT(MetadataIndex::DecodeImageIndex(index) == 0);
         return _rawImage->GetStringFromRawIndex(index);
     }
 
-    uint32_t GetTypeRawIndex(const Il2CppTypeDefinition* typeDef) const
+    uint32_t GetTypeRawIndex(Il2CppMetadataTypeHandle typeHandle) const
     {
-        return (uint32_t)(typeDef - &_typesDefines[0]);
+        return (uint32_t)((const Il2CppTypeDefinition*)typeHandle - &_typesDefines[0]);
     }
 
-    Il2CppTypeDefinition* GetTypeDefinitionByTypeDetail(const TypeDefinitionDetail* typeDetail)
+    const Il2CppTypeDefinition* GetTypeDefinitionByTypeHandle(Il2CppMetadataTypeHandle typeHandle) const
+    {
+        return (const Il2CppTypeDefinition*)typeHandle;
+    }
+
+    Il2CppTypeDefinition& GetTypeDefinitionByTypeDetail(const TypeDefinitionDetail* typeDetail)
     {
         uint32_t index = (uint32_t)(typeDetail - &_typeDetails[0]);
-        return &_typesDefines[index];
+        return _typesDefines[index];
     }
 
     uint32_t GetTypeRawIndexByEncodedIl2CppTypeIndex(int32_t il2cppTypeIndex) const
     {
-        return GetTypeRawIndex((const Il2CppTypeDefinition*)_types[DecodeMetadataIndex(il2cppTypeIndex)]->data.typeHandle);
-    }
-
-    const Il2CppTypeDefinition* GetTypeFromRawIndex(uint32_t index) const
-    {
-        IL2CPP_ASSERT((size_t)index < _typesDefines.size());
-        return &_typesDefines[index];
+        return GetTypeRawIndex(_types[MetadataIndex::DecodeMetadataIndex(il2cppTypeIndex)]->data.typeHandle);
     }
 
     const Il2CppType* GetIl2CppTypeFromRawIndex(uint32_t index) const
@@ -252,73 +292,77 @@ class InterpreterImage : public Image
     const Il2CppType* GetIl2CppTypeFromRawTypeDefIndex(uint32_t index) override
     {
         IL2CPP_ASSERT(index < (uint32_t)_typesDefines.size());
-        return _types[DecodeMetadataIndex(_typesDefines[index].byvalTypeIndex)];
+        return _types[MetadataIndex::DecodeMetadataIndex(_typesDefines[index].byvalTypeIndex)];
     }
 
-    const Il2CppFieldDefinition* GetFieldDefinitionFromRawIndex(uint32_t index)
+    const Il2CppFieldDefinition* GetFieldDefinitionFromRawIndex(uint32_t index) const
     {
         IL2CPP_ASSERT(index < (uint32_t)_fieldDetails.size());
-        return &(_fieldDetails[index].fieldDef);
+        return &_fieldDetails[index].fieldDef;
     }
 
-    const FieldDetail& GetFieldDetailFromRawIndex(uint32_t index)
+    const FieldDetail& GetFieldDetailFromRawIndex(uint32_t index) const
     {
         IL2CPP_ASSERT(index < (uint32_t)_fieldDetails.size());
         return _fieldDetails[index];
     }
 
-    const Il2CppMethodDefinition* GetMethodDefinitionFromRawIndex(uint32_t index) override
+    Il2CppMetadataMethodDefinitionHandle GetMethodHandleFromRawIndex(uint32_t index) override
     {
         IL2CPP_ASSERT((size_t)index < _methodDefines.size());
-        return &_methodDefines[index];
+        return (Il2CppMetadataMethodDefinitionHandle)&_methodDefines[index];
     }
 
-    MethodIndex GetMethodIndexFromDefinition(const Il2CppMethodDefinition* methodDefine)
+    const Il2CppMethodDefinition* GetMethodDefinitionByMethodHandle(Il2CppMetadataMethodDefinitionHandle methodHandle) const
     {
-        return EncodeWithIndex((uint32_t)(methodDefine - &_methodDefines[0]));
+        return (const Il2CppMethodDefinition*)methodHandle;
     }
 
-    const Il2CppGenericParameter* GetGenericParameterByGlobalIndex(uint32_t index)
+    MethodIndex GetMethodIndexFromMethodHandle(Il2CppMetadataMethodDefinitionHandle methodHandle) const
+    {
+        return EncodeWithIndex((uint32_t)((Il2CppMethodDefinition*)methodHandle - &_methodDefines[0]));
+    }
+
+    Il2CppMetadataGenericParameterHandle GetGenericParameterByRawIndex(uint32_t index) const
     {
         IL2CPP_ASSERT(index < (uint32_t)_genericParams.size());
-        return &_genericParams[index];
+        return (Il2CppMetadataGenericParameterHandle)&_genericParams[index];
     }
 
-    const Il2CppGenericParameter* GetGenericParameterByRawIndex(const Il2CppGenericContainer* container, uint32_t index)
-    {
-        uint32_t globalIndex = DecodeMetadataIndex(container->genericParameterStart) + index;
-        IL2CPP_ASSERT(globalIndex < (uint32_t)_genericParams.size());
-        return &_genericParams[globalIndex];
-    }
-
-    Il2CppGenericContainer* GetGenericContainerByRawIndex(uint32_t index) override
+    Il2CppMetadataGenericContainerHandle GetGenericContainerByRawIndex(uint32_t index) override
     {
         if (index != kGenericContainerIndexInvalid)
         {
             IL2CPP_ASSERT(index < (uint32_t)_genericContainers.size());
-            return &_genericContainers[index];
+            return (Il2CppMetadataGenericContainerHandle)&_genericContainers[index];
         }
         return nullptr;
     }
 
-    Il2CppGenericContainer* GetGenericContainerByTypeDefinition(const Il2CppTypeDefinition* typeDef)
+    Il2CppGenericContainer& GetGenericContainerByHandle(Il2CppMetadataGenericContainerHandle handle) const
     {
-        GenericContainerIndex idx = DecodeMetadataIndex(typeDef->genericContainerIndex);
+        return *(Il2CppGenericContainer*)handle;
+    }
+
+    Il2CppMetadataGenericContainerHandle GetGenericContainerByTypeHandle(Il2CppMetadataTypeHandle typeHandle)
+    {
+        const Il2CppTypeDefinition* typeDef = (const Il2CppTypeDefinition*)typeHandle;
+        GenericContainerIndex idx = MetadataIndex::DecodeMetadataIndex(typeDef->genericContainerIndex);
         if (idx != kGenericContainerIndexInvalid)
         {
             IL2CPP_ASSERT(idx < (GenericContainerIndex)_genericContainers.size());
-            return &_genericContainers[idx];
+            return (Il2CppMetadataGenericContainerHandle)&_genericContainers[idx];
         }
         return nullptr;
     }
 
-    Il2CppGenericContainer* GetGenericContainerByTypeDefRawIndex(int32_t typeDefIndex) override
+    Il2CppMetadataGenericContainerHandle GetGenericContainerByTypeDefRawIndex(int32_t typeDefIndex) override
     {
         IL2CPP_ASSERT(typeDefIndex < (int32_t)_typeDetails.size());
-        return GetGenericContainerByTypeDefinition(&_typesDefines[typeDefIndex]);
+        return GetGenericContainerByTypeHandle((Il2CppMetadataTypeHandle)&_typesDefines[typeDefIndex]);
     }
 
-    const il2cpp::utils::dynamic_array<MethodImpl> GetTypeMethodImplByTypeDefinition(const Il2CppTypeDefinition* typeDef);
+    const il2cpp::utils::dynamic_array<MethodImpl> GetTypeMethodImplByTypeDefinition(Il2CppMetadataTypeHandle typeHandle);
 
     const Il2CppType* GetGenericParameterConstraintFromIndex(GenericParameterConstraintIndex index)
     {
@@ -329,35 +373,44 @@ class InterpreterImage : public Image
             TbGenericParamConstraint data = _rawImage->ReadGenericParamConstraint(index + 1);
             Il2CppGenericParameter& genericParam = _genericParams[data.owner - 1];
 
-            const Il2CppGenericContainer* klassGc;
-            const Il2CppGenericContainer* methodGc;
+            Il2CppMetadataGenericContainerHandle klassGc;
+            Il2CppMetadataGenericContainerHandle methodGc;
             GetClassAndMethodGenericContainerFromGenericContainerIndex(genericParam.ownerIndex, klassGc, methodGc);
 
-            const Il2CppType* paramCons = ReadTypeFromToken(klassGc, methodGc, DecodeTypeDefOrRefOrSpecCodedIndexTableType(data.constraint),
-                                                            DecodeTypeDefOrRefOrSpecCodedIndexRowIndex(data.constraint));
-            _genericConstraints[index] = typeIndex = DecodeMetadataIndex(AddIl2CppTypeCache(paramCons));
+            const Il2CppType* paramCons = ReadTypeFromToken(klassGc, methodGc, TokenUtil::DecodeTypeDefOrRefOrSpecCodedIndexTableType(data.constraint),
+                                                            TokenUtil::DecodeTypeDefOrRefOrSpecCodedIndexRowIndex(data.constraint));
+            _genericConstraints[index] = typeIndex = MetadataIndex::DecodeMetadataIndex(AddIl2CppTypeCache(paramCons));
         }
         return _types[typeIndex];
     }
 
-    Il2CppClass* GetNestedTypeFromOffset(const Il2CppClass* klass, TypeNestedTypeIndex offset);
-    Il2CppClass* GetNestedTypeFromOffset(const Il2CppTypeDefinition* typeDef, TypeNestedTypeIndex offset);
+    Il2CppClass* GetNestedTypeFromOffset(Il2CppMetadataTypeHandle typeHandle, TypeNestedTypeIndex offset);
+
+    uint32_t GetTypeDefinitionCount() const
+    {
+        return (uint32_t)_typesDefines.size();
+    }
+
+    uint32_t GetMethodDefinitionCount() const
+    {
+        return (uint32_t)_methodDefines.size();
+    }
 
     const MethodInfo* GetMethodInfoFromMethodDefinitionRawIndex(uint32_t index);
-    const MethodInfo* GetMethodInfoFromMethodDefinition(const Il2CppMethodDefinition* methodDef);
-    const Il2CppMethodDefinition* GetMethodDefinitionFromVTableSlot(const Il2CppTypeDefinition* typeDefine, int32_t vTableSlot);
-    const MethodInfo* GetMethodInfoFromVTableSlot(const Il2CppClass* klass, int32_t vTableSlot);
+    const MethodInfo* GetMethodInfoFromMethodHandle(Il2CppMetadataMethodDefinitionHandle methodHandle);
+    Il2CppMetadataMethodDefinitionHandle GetMethodHandleFromVTableSlot(Il2CppMetadataTypeHandle typeHandle, int32_t vTableSlot);
+    const MethodInfo* GetMethodInfoFromVTableSlot(Il2CppMetadataTypeHandle typeHandle, int32_t vTableSlot);
 
-    Il2CppTypeDefinition* GetNestedTypes(Il2CppTypeDefinition* handle, void** iter);
+    Il2CppMetadataTypeHandle GetNestedTypes(Il2CppMetadataTypeHandle typeHandle, void** iter);
 
-    void GetClassAndMethodGenericContainerFromGenericContainerIndex(GenericContainerIndex idx, const Il2CppGenericContainer*& klassGc,
-                                                                    const Il2CppGenericContainer*& methodGc);
+    void GetClassAndMethodGenericContainerFromGenericContainerIndex(GenericContainerIndex idx, Il2CppMetadataGenericContainerHandle& klassGc,
+                                                                    Il2CppMetadataGenericContainerHandle& methodGc);
 
     Il2CppMethodPointer GetAdjustorThunk(uint32_t token);
     Il2CppMethodPointer GetMethodPointer(uint32_t token);
     InvokerMethod GetMethodInvoker(uint32_t token);
 
-    const Il2CppParameterDefinition* GetParameterDefinitionFromIndex(uint32_t index)
+    const Il2CppParameterDefinition* GetParameterDefinitionFromRawIndex(uint32_t index)
     {
         IL2CPP_ASSERT((size_t)index < _params.size());
         return &_params[index].paramDef;
@@ -370,35 +423,35 @@ class InterpreterImage : public Image
         return defaultValueIndex != kDefaultValueIndexNull ? &_paramDefaultValues[defaultValueIndex] : nullptr;
     }
 
-    uint32_t GetFieldOffset(const Il2CppTypeDefinition* typeDef, int32_t fieldIndexInType)
+    uint32_t GetFieldOffset(Il2CppMetadataTypeHandle typeHandle, int32_t fieldIndexInType)
     {
-        uint32_t fieldActualIndex = DecodeMetadataIndex(typeDef->fieldStart) + fieldIndexInType;
+        const Il2CppTypeDefinition* typeDef = (const Il2CppTypeDefinition*)typeHandle;
+        uint32_t fieldActualIndex = MetadataIndex::DecodeMetadataIndex(typeDef->fieldStart) + fieldIndexInType;
         IL2CPP_ASSERT(fieldActualIndex < (uint32_t)_fieldDetails.size());
         return _fieldDetails[fieldActualIndex].offset;
     }
 
     uint32_t GetFieldOffset(TypeDefinitionIndex typeIndex, int32_t fieldIndexInType)
     {
-        Il2CppTypeDefinition* typeDef = &_typesDefines[typeIndex];
-        return GetFieldOffset(typeDef, fieldIndexInType);
+        Il2CppMetadataTypeHandle typeHandle = (Il2CppMetadataTypeHandle)&_typesDefines[typeIndex];
+        return GetFieldOffset(typeHandle, fieldIndexInType);
     }
 
     uint32_t GetFieldOffset(const Il2CppClass* klass, int32_t fieldIndexInType)
     {
-        Il2CppTypeDefinition* typeDef = (Il2CppTypeDefinition*)(klass->typeMetadataHandle);
-        return GetFieldOffset(typeDef, fieldIndexInType);
+        return GetFieldOffset(klass->typeMetadataHandle, fieldIndexInType);
     }
 
-    int32_t GetPackingSize(const Il2CppTypeDefinition* typeDef) const
+    int32_t GetPackingSize(Il2CppMetadataTypeHandle typeHandle) const
     {
-        int32_t typeIndex = GetTypeRawIndex(typeDef);
+        int32_t typeIndex = GetTypeRawIndex(typeHandle);
         auto it = _classLayouts.find(typeIndex);
         return it != _classLayouts.end() ? it->second.packingSize : 0;
     }
 
-    TbClassLayout GetClassLayout(const Il2CppTypeDefinition* typeDef) const
+    TbClassLayout GetClassLayout(Il2CppMetadataTypeHandle typeHandle) const
     {
-        int32_t typeIndex = GetTypeRawIndex(typeDef);
+        int32_t typeIndex = GetTypeRawIndex(typeHandle);
         auto it = _classLayouts.find(typeIndex);
         return it != _classLayouts.end() ? it->second : TbClassLayout{};
     }
@@ -432,20 +485,21 @@ class InterpreterImage : public Image
 
     DefaultValueDataIndex ConvertConstValue(CustomAttributeDataWriter& writer, uint32_t blobIndex, const Il2CppType* type);
 
-    Il2CppPropertyDefinition* GetPropertyDefinitionFromIndex(PropertyIndex index)
+    const Il2CppPropertyDefinition* GetPropertyDefinitionFromRawIndex(uint32_t index)
     {
-        IL2CPP_ASSERT(index > 0 && index <= (int32_t)_propeties.size());
-        PropertyDetail& pd = _propeties[(uint32_t)index - 1];
+        IL2CPP_ASSERT(index > 0 && index <= (uint32_t)_propeties.size());
+        PropertyDetail& pd = _propeties[index - 1];
         return &pd.il2cppDefinition;
     }
 
     Il2CppMetadataPropertyInfo GetPropertyInfo(const Il2CppClass* klass, TypePropertyIndex index)
     {
-        const Il2CppTypeDefinition* typeDef = (Il2CppTypeDefinition*)klass->typeMetadataHandle;
+        Il2CppMetadataTypeHandle typeHandle = klass->typeMetadataHandle;
+        const Il2CppTypeDefinition* typeDef = (const Il2CppTypeDefinition*)typeHandle;
         IL2CPP_ASSERT(typeDef->propertyStart);
-        uint32_t rowIndex = DecodeMetadataIndex(typeDef->propertyStart) + index;
+        uint32_t rowIndex = MetadataIndex::DecodeMetadataIndex(typeDef->propertyStart) + index;
         PropertyDetail& pd = _propeties[rowIndex - 1];
-        uint32_t baseMethodIdx = DecodeMetadataIndex(typeDef->methodStart) + 1;
+        uint32_t baseMethodIdx = MetadataIndex::DecodeMetadataIndex(typeDef->methodStart) + 1;
 #if HYBRIDCLR_TUANJIE_VERSION
         const MethodInfo* getter =
             pd.getterMethodIndex ? il2cpp::vm::Class::GetOrSetupOneMethod(const_cast<Il2CppClass*>(klass), pd.getterMethodIndex - baseMethodIdx) : nullptr;
@@ -455,16 +509,24 @@ class InterpreterImage : public Image
         const MethodInfo* getter = pd.getterMethodIndex ? klass->methods[pd.getterMethodIndex - baseMethodIdx] : nullptr;
         const MethodInfo* setter = pd.setterMethodIndex ? klass->methods[pd.setterMethodIndex - baseMethodIdx] : nullptr;
 #endif
-        return {pd.name, getter, setter, pd.flags, EncodeToken(TableType::PROPERTY, rowIndex)};
+        return {pd.name, getter, setter, pd.flags, TokenUtil::EncodeToken(TableType::PROPERTY, rowIndex)};
+    }
+
+    const Il2CppEventDefinition* GetEventDefinitionFromRawIndex(uint32_t index)
+    {
+        IL2CPP_ASSERT(index > 0 && index <= (uint32_t)_events.size());
+        EventDetail& pd = _events[index - 1];
+        return &pd.il2cppDefinition;
     }
 
     Il2CppMetadataEventInfo GetEventInfo(const Il2CppClass* klass, TypeEventIndex index)
     {
-        const Il2CppTypeDefinition* typeDef = (Il2CppTypeDefinition*)klass->typeMetadataHandle;
+        Il2CppMetadataTypeHandle typeHandle = klass->typeMetadataHandle;
+        const Il2CppTypeDefinition* typeDef = (const Il2CppTypeDefinition*)typeHandle;
         IL2CPP_ASSERT(typeDef->eventStart);
-        uint32_t rowIndex = DecodeMetadataIndex(typeDef->eventStart) + index;
+        uint32_t rowIndex = MetadataIndex::DecodeMetadataIndex(typeDef->eventStart) + index;
         EventDetail& pd = _events[rowIndex - 1];
-        uint32_t baseMethodIdx = DecodeMetadataIndex(typeDef->methodStart) + 1;
+        uint32_t baseMethodIdx = MetadataIndex::DecodeMetadataIndex(typeDef->methodStart) + 1;
 #if HYBRIDCLR_TUANJIE_VERSION
         const MethodInfo* addOn =
             pd.addMethodIndex ? il2cpp::vm::Class::GetOrSetupOneMethod(const_cast<Il2CppClass*>(klass), pd.addMethodIndex - baseMethodIdx) : nullptr;
@@ -477,16 +539,16 @@ class InterpreterImage : public Image
         const MethodInfo* removeOn = pd.removeMethodIndex ? klass->methods[pd.removeMethodIndex - baseMethodIdx] : nullptr;
         const MethodInfo* raiseOn = pd.fireMethodIndex ? klass->methods[pd.fireMethodIndex - baseMethodIdx] : nullptr;
 #endif
-        return {pd.name, &klass->byval_arg, addOn, removeOn, raiseOn, EncodeToken(TableType::EVENT, rowIndex)};
+        return {pd.name, &klass->byval_arg, addOn, removeOn, raiseOn, TokenUtil::EncodeToken(TableType::EVENT, rowIndex)};
     }
 
-    const Il2CppAssembly* GetReferencedAssembly(int32_t referencedAssemblyTableIndex, const Il2CppAssembly assembliesTable[], int assembliesCount);
+    const Il2CppAssembly* GetReferencedAssembly(int32_t referencedAssemblyTableIndex);
 
-    Il2CppMetadataCustomAttributeHandle GetCustomAttributeTypeToken(uint32_t token)
+    Il2CppMetadataCustomAttributeHandle GetCustomAttributeHandleByToken(uint32_t token) const
     {
         auto it = _tokenCustomAttributes.find(token);
         return it != _tokenCustomAttributes.end()
-                   ? (Il2CppMetadataCustomAttributeHandle)&_customAttributeHandles[DecodeMetadataIndex(it->second.typeRangeIndex)]
+                   ? (Il2CppMetadataCustomAttributeHandle)&_customAttributeHandles[MetadataIndex::DecodeMetadataIndex(it->second.typeRangeIndex)]
                    : nullptr;
     }
 
@@ -496,11 +558,11 @@ class InterpreterImage : public Image
         return it != _tokenCustomAttributes.end() ? it->second.typeRangeIndex : kCustomAttributeIndexInvalid;
     }
 
-    void InitCustomAttributeData(CustomAttributesInfo& cai, const Il2CppCustomAttributeTypeRange& dataRange);
+    void InitCustomAttributeData(CustomAttributesInfo& cai, const Il2CppCustomAttributeDataRange& dataRange);
 
     il2cpp::metadata::CustomAttributeDataReader CreateCustomAttributeDataReader(Il2CppMetadataCustomAttributeHandle handle)
     {
-        const Il2CppCustomAttributeTypeRange* dataRange = (const Il2CppCustomAttributeTypeRange*)handle;
+        const Il2CppCustomAttributeDataRange* dataRange = (const Il2CppCustomAttributeDataRange*)handle;
         IL2CPP_ASSERT(_tokenCustomAttributes.find(dataRange->token) != _tokenCustomAttributes.end());
         CustomAttributesInfo& cai = _tokenCustomAttributes[dataRange->token];
         if (!cai.inited)
@@ -523,19 +585,19 @@ class InterpreterImage : public Image
 
     std::tuple<void*, void*> CreateCustomAttributeDataTupleByToken(uint32_t token)
     {
-        const Il2CppCustomAttributeTypeRange* dataRangeCur = (const Il2CppCustomAttributeTypeRange*)GetCustomAttributeTypeToken(token);
+        const Il2CppCustomAttributeDataRange* dataRangeCur = (const Il2CppCustomAttributeDataRange*)GetCustomAttributeHandleByToken(token);
         return dataRangeCur ? CreateCustomAttributeDataTuple(dataRangeCur) : std::tuple<void*, void*>(nullptr, nullptr);
     }
 
-    void BuildCustomAttributesData(CustomAttributesInfo& cai, const Il2CppCustomAttributeTypeRange& typeRange);
+    void BuildCustomAttributesData(CustomAttributesInfo& cai, const Il2CppCustomAttributeDataRange& typeRange);
     void ConvertILCustomAttributeData2Il2CppFormat(const MethodInfo* ctorMethod, BlobReader& reader);
     void ConvertFixedArg(CustomAttributeDataWriter& writer, BlobReader& reader, const Il2CppType* type, bool writeType);
     void ConvertBoxedValue(CustomAttributeDataWriter& writer, BlobReader& reader, bool writeType);
     void ConvertSystemType(CustomAttributeDataWriter& writer, BlobReader& reader, bool writeType);
     void WriteEncodeTypeEnum(CustomAttributeDataWriter& writer, const Il2CppType* type);
-    void GetFieldDeclaringTypeIndexAndFieldIndexByName(const Il2CppTypeDefinition* declaringType, const char* name, int32_t& typeIndex, int32_t& fieldIndex);
-    void GetPropertyDeclaringTypeIndexAndPropertyIndexByName(const Il2CppTypeDefinition* declaringType, const char* name, int32_t& typeIndex,
-                                                             int32_t& fieldIndex);
+    void WriteTypeIndex(CustomAttributeDataWriter& writer, const Il2CppType* type);
+    void GetFieldDeclaringTypeIndexAndFieldIndexByName(Il2CppMetadataTypeHandle declaringType, const char* name, int32_t& typeIndex, int32_t& fieldIndex);
+    void GetPropertyDeclaringTypeIndexAndPropertyIndexByName(Il2CppMetadataTypeHandle declaringType, const char* name, int32_t& typeIndex, int32_t& fieldIndex);
 
     ImplMapInfo* GetImplMapInfo(uint32_t token)
     {
@@ -543,14 +605,15 @@ class InterpreterImage : public Image
         return it != _implMapInfos.end() ? &it->second : nullptr;
     }
 
-    Il2CppClass* GetTypeInfoFromTypeDefinitionRawIndex(uint32_t index);
+    Il2CppClass* GetTypeInfoFromTypeDefinitionRawIndex(uint32_t index, bool cacheOnly);
+    Il2CppClass* GetTypeInfoFromTypeHandle(Il2CppMetadataTypeHandle typeHandle);
+    Il2CppClass* GetTypeInfoFromTypeHandle_OnlyCached(Il2CppMetadataTypeHandle typeHandle);
 
-    const Il2CppType* GetInterfaceFromGlobalOffset(TypeInterfaceIndex offset);
-    const Il2CppType* GetInterfaceFromIndex(const Il2CppClass* klass, TypeInterfaceIndex index);
-    const Il2CppType* GetInterfaceFromOffset(const Il2CppClass* klass, TypeInterfaceIndex offset);
-    const Il2CppType* GetInterfaceFromOffset(const Il2CppTypeDefinition* typeDefine, TypeInterfaceIndex offset);
-
-    Il2CppInterfaceOffsetInfo GetInterfaceOffsetInfo(const Il2CppTypeDefinition* typeDefine, TypeInterfaceOffsetIndex index);
+    const Il2CppType* GetInterfaceFromGlobalIndex(TypeInterfaceIndex offset);
+    // const Il2CppType* GetInterfaceFromIndex(const Il2CppClass* klass, TypeInterfaceIndex index);
+    // const Il2CppType* GetInterfaceFromOffset(const Il2CppClass* klass, TypeInterfaceIndex offset);
+    const Il2CppType* GetInterfaceFromOffset(Il2CppMetadataTypeHandle typeHandle, TypeInterfaceIndex offsetInType);
+    Il2CppInterfaceOffsetInfo GetInterfaceOffsetInfo(Il2CppMetadataTypeHandle typeHandle, TypeInterfaceOffsetIndex offsetInType);
 
     uint32_t AddIl2CppTypeCache(const Il2CppType* type);
 
@@ -558,8 +621,8 @@ class InterpreterImage : public Image
 
     const Il2CppType* GetModuleIl2CppType(uint32_t moduleRowIndex, uint32_t typeNamespace, uint32_t typeName, bool raiseExceptionIfNotFound) override;
     void ReadFieldRefInfoFromFieldDefToken(uint32_t rowIndex, FieldRefInfo& ret) override;
-    void ReadMethodDefSig(BlobReader& reader, const Il2CppGenericContainer* klassGenericContainer, const Il2CppGenericContainer* methodGenericContainer,
-                          Il2CppMethodDefinition& methodDef, std::vector<ParamDetail>& paramArr);
+    void ReadMethodDefSig(BlobReader& reader, Il2CppMetadataGenericContainerHandle klassGenericContainer,
+                          Il2CppMetadataGenericContainerHandle methodGenericContainer, Il2CppMethodDefinition& methodDef, std::vector<ParamDetail>& paramArr);
 
     void InitBasic(Il2CppImage* image);
     void BuildIl2CppImage(Il2CppImage* image);
@@ -598,8 +661,8 @@ class InterpreterImage : public Image
     void InitInterfaces();
     void InitVTables();
 
-    void ComputeBlittable(Il2CppTypeDefinition* def, std::vector<bool>& computFlags);
-    void ComputeHasFinalizer(Il2CppTypeDefinition* def, std::vector<bool>& computFlags);
+    void ComputeBlittable(Il2CppMetadataTypeHandle typeHandle, std::vector<bool>& computFlags);
+    void ComputeHasFinalizer(Il2CppMetadataTypeHandle typeHandle, std::vector<bool>& computFlags);
     void InitHasFinalizers();
     void ComputeVTable(TypeDefinitionDetail* tdd);
 
@@ -610,6 +673,7 @@ class InterpreterImage : public Image
 
     Il2CppString* ReadSerString(BlobReader& reader);
     bool ReadUTF8SerString(BlobReader& reader, std::string& s);
+
     Il2CppReflectionType* ReadSystemType(BlobReader& reader);
     Il2CppObject* ReadBoxedValue(BlobReader& reader);
     void ReadFixedArg(BlobReader& reader, const Il2CppType* argType, void* data);
@@ -650,7 +714,8 @@ class InterpreterImage : public Image
     CustomAttributeDataWriter _constValues;
 
     std::unordered_map<uint32_t, CustomAttributesInfo> _tokenCustomAttributes;
-    std::vector<Il2CppCustomAttributeTypeRange> _customAttributeHandles;
+    std::vector<Il2CppCustomAttributeDataRange> _customAttributeHandles;
+
     CustomAttributeDataWriter _il2cppFormatCustomDataBlob;
     CustomAttributeDataWriter _tempCtorArgBlob;
     CustomAttributeDataWriter _tempFieldBlob;
